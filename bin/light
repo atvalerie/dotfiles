@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""The Yeelight LED strip on the LAN (LAN control on, JSON over TCP port 55443).
+
+  light                      status
+  light status --json        for Quickshell
+  light on | off | toggle
+  light bright N | +N | -N   brightness 1-100 (turns it on)
+  light color #RRGGBB        a colour (turns it on)
+  light warm [KELVIN]        white, 1700-6500 K (default 2700)
+  light sky                  follow the desktop's sky colour (Quickshell keeps it in step)
+  light manual               stop following
+  light find                 look for the strip again (SSDP) and remember its address
+
+Settings and the last known address: config/light.json. The mode (sky or manual) is
+in $XDG_RUNTIME_DIR/cinder-light so a reboot starts manual.
+"""
+import json
+import os
+import socket
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(os.environ.get("CINDER_ROOT") or Path.home() / "dotfiles")
+CONFIG = ROOT / "config" / "light.json"
+MODE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "cinder-light"
+PORT = 55443
+FADE = 500                      # ms, the strip's own smooth transition
+
+
+def cfg():
+    try:
+        return json.loads(CONFIG.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def find():
+    """SSDP on the LAN; returns the first strip's IP."""
+    msg = (b'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1982\r\nMAN: "ssdp:discover"\r\n'
+           b"ST: wifi_bulb\r\n\r\n")
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+    s.settimeout(1)
+    for _ in range(3):
+        s.sendto(msg, ("239.255.255.250", 1982))
+        try:
+            data, _ = s.recvfrom(4096)
+        except socket.timeout:
+            continue
+        for line in data.decode(errors="replace").split("\r\n"):
+            if line.lower().startswith("location: yeelight://"):
+                return line.split("//", 1)[1].split(":")[0]
+    return None
+
+
+def host():
+    c = cfg()
+    if c.get("host"):
+        return c["host"]
+    ip = find()
+    if not ip:
+        sys.exit("light: no Yeelight found (is LAN control on in the Yeelight app?)")
+    remember(ip)
+    return ip
+
+
+def remember(ip):
+    c = cfg()
+    c["host"] = ip
+    CONFIG.write_text(json.dumps(c, indent=2) + "\n")
+
+
+def call(method, *params):
+    """One command; the reply's result list (or raises)."""
+    try:
+        s = socket.create_connection((host(), PORT), timeout=3)
+    except OSError:
+        ip = find()                      # the address may have changed (DHCP)
+        if not ip:
+            raise
+        remember(ip)
+        s = socket.create_connection((ip, PORT), timeout=3)
+    with s:
+        s.sendall((json.dumps({"id": 1, "method": method, "params": list(params)}) + "\r\n").encode())
+        buf = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                raise ConnectionError("light: closed")
+            buf += chunk
+            for line in buf.split(b"\r\n"):
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("id") == 1:             # skip unsolicited "props" notifications
+                    if "error" in r:
+                        raise RuntimeError(r["error"].get("message", "error"))
+                    return r.get("result", [])
+
+
+def status():
+    p = call("get_prop", "power", "bright", "color_mode", "ct", "rgb")
+    mode = MODE.read_text().strip() if MODE.exists() else "manual"
+    return {"on": p[0] == "on", "bright": int(p[1] or 0), "colorMode": int(p[2] or 0),
+            "ct": int(p[3] or 0), "rgb": "#%06x" % int(p[4] or 0), "mode": mode}
+
+
+def ensure_on():
+    call("set_power", "on", "smooth", FADE)
+
+
+def manual():
+    MODE.write_text("manual\n")
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a[0] if a else "status"
+    try:
+        if cmd == "status":
+            st = status()
+            if "--json" in a:
+                print(json.dumps(st))
+            else:
+                print(("on" if st["on"] else "off") + f", {st['bright']}%, "
+                      + (f"{st['ct']} K" if st["colorMode"] == 2 else st["rgb"]) + f", {st['mode']}")
+        elif cmd in ("on", "off"):
+            call("set_power", cmd, "smooth", FADE)
+        elif cmd == "toggle":
+            call("toggle")
+        elif cmd == "bright" and len(a) == 2:
+            v = a[1]
+            if v[0] in "+-":
+                cur = status()["bright"]
+                v = cur + int(v)
+            v = max(1, min(100, int(v)))
+            ensure_on()
+            call("set_bright", v, "smooth", FADE)
+        elif cmd == "color" and len(a) >= 2:
+            rgb = int(a[1].lstrip("#"), 16)
+            ensure_on()
+            call("set_rgb", max(1, rgb), "smooth", int(a[2]) if len(a) > 2 else FADE)
+            if "--keep-mode" not in a:
+                manual()
+        elif cmd == "warm":
+            k = max(1700, min(6500, int(a[1]) if len(a) > 1 else 2700))
+            ensure_on()
+            call("set_ct_abx", k, "smooth", FADE)
+            manual()
+        elif cmd == "sky":
+            MODE.write_text("sky\n")
+        elif cmd == "manual":
+            manual()
+        elif cmd == "find":
+            ip = find()
+            if not ip:
+                sys.exit("light: nothing answered")
+            remember(ip)
+            print(ip)
+        else:
+            print(__doc__.strip())
+            sys.exit(2)
+    except (OSError, ConnectionError, RuntimeError, ValueError) as e:
+        if "--json" in a:
+            print(json.dumps({"error": str(e)}))
+            return
+        sys.exit(f"light: {e}")
+
+
+if __name__ == "__main__":
+    main()

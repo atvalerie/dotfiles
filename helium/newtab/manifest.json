@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Cinder new tab",
+  "description": "Cinder's new tab page: the desktop's sky, a clock, search, weather and top sites. Lives in ~/dotfiles/helium/newtab.",
+  "version": "1.0",
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
+  "permissions": [
+    "topSites",
+    "search",
+    "favicon"
+  ],
+  "host_permissions": [
+    "https://api.open-meteo.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "newtab.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

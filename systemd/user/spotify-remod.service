@@ -1,0 +1,6 @@
+[Unit]
+Description=Patch a newly updated Spotify with Spicetify + Cinder
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/bin/spotify-mod --reapply

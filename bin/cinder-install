@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Set this desktop up on a fresh CachyOS / Arch install from ~/dotfiles.
+# Safe to re-run: existing configs are moved to *.bak-<date>, links are skipped.
+set -euo pipefail
+D="$HOME/dotfiles"
+stamp=$(date +%Y%m%d-%H%M%S)
+say() { printf '\n\033[1;33m%s\033[0m\n' "$*"; }
+
+say "packages"
+mapfile -t pkgs < <(grep -v '^#' "$D/packages.txt" | tr ' ' '\n' | grep .)
+missing=$(pacman -T "${pkgs[@]}" || true)
+if [[ -n $missing ]]; then
+    echo "needs: $missing"
+    sudo pacman -S --needed $missing
+else
+    echo "all installed"
+fi
+
+say "config links"
+link() {   # link <target in dotfiles> <path>
+    local src="$D/$1" dst="$2"
+    if [[ -L $dst && $(readlink "$dst") == "$src" ]]; then echo "ok    $dst"; return; fi
+    if [[ -e $dst || -L $dst ]]; then mv "$dst" "$dst.bak-$stamp"; echo "moved $dst -> $dst.bak-$stamp"; fi
+    mkdir -p "$(dirname "$dst")"
+    ln -s "$src" "$dst"; echo "link  $dst"
+}
+for c in hypr quickshell kitty fontconfig gtk-3.0 gtk-4.0 qt6ct fuzzel fastfetch; do
+    link "$c" "$HOME/.config/$c"
+done
+link bash/bashrc "$HOME/.bashrc"
+link kde/kdeglobals "$HOME/.config/kdeglobals"   # KDE apps' colours and fonts (apply-theme)
+link fonts/fredoka "$HOME/.local/share/fonts/fredoka"
+link dbus/org.freedesktop.FileManager1.service "$HOME/.local/share/dbus-1/services/org.freedesktop.FileManager1.service"
+xdg-mime default org.kde.dolphin.desktop inode/directory   # folders open in Dolphin
+# rounded fallbacks for scripts Fredoka lacks (Google Fonts, OFL; ~12 MB, not in git):
+# Rubik (Cyrillic, as heavy as Fredoka), Rounded Mplus 1c (Greek, Japanese) and Jua (Korean)
+fb="$HOME/.local/share/fonts/cinder-fallback"; mkdir -p "$fb"
+for f in mplusrounded1c/MPLUSRounded1c-Regular.ttf mplusrounded1c/MPLUSRounded1c-Medium.ttf \
+         mplusrounded1c/MPLUSRounded1c-Bold.ttf jua/Jua-Regular.ttf; do
+    [[ -s $fb/${f##*/} ]] || curl -sfL -o "$fb/${f##*/}" "https://github.com/google/fonts/raw/main/ofl/$f" \
+        || echo "could not fetch ${f##*/}"
+done
+[[ -s $fb/Rubik.ttf ]] || curl -sfL -o "$fb/Rubik.ttf" "https://github.com/google/fonts/raw/main/ofl/rubik/Rubik%5Bwght%5D.ttf" \
+    || echo "could not fetch Rubik.ttf"
+# Twemoji (jdecked's maintained fork, the AUR ttf-twemoji build), checked by hash
+tw=17.0.2; tsum=795b1c0fb2b89e9341826aa36fdee6510edcdee2ad6226e0d386130ab0ea2910
+if [[ ! -s $fb/Twemoji.ttf ]]; then
+    curl -sfL -o "$fb/Twemoji.ttf" "https://github.com/JoeBlakeB/ttf-twemoji-aur/releases/download/$tw/Twemoji-$tw.ttf" &&
+        echo "$tsum  $fb/Twemoji.ttf" | sha256sum -c --quiet || { echo "Twemoji download failed"; rm -f "$fb/Twemoji.ttf"; }
+fi
+for u in systemd/user/*; do link "$u" "$HOME/.config/systemd/user/$(basename "$u")"; done
+systemctl --user daemon-reload
+# school sync only once a Vulcan device is registered (bin/vulcan-register)
+if [[ -f $HOME/.local/share/vulcan/account.json ]]; then systemctl --user enable --now school-sync.timer; fi
+# iCloud calendars once bin/icloud-setup has saved the login
+link vdirsyncer/config "$HOME/.config/vdirsyncer/config"
+link khal/config "$HOME/.config/khal/config"
+# Helium's flags: a template with your home filled in (see helium/flags.conf)
+f="$HOME/.config/helium-browser-flags.conf"
+[[ -L $f ]] && rm "$f"
+sed "s|@HOME@|${HOME%/*}//${HOME##*/}|g" "$D/helium/flags.conf" >"$f" && echo "wrote $f"
+# Code - OSS: settings, the Cinder colour theme (registered in extensions.json, which
+# Code reads instead of scanning the folder), and the patched copy (bin/code-build)
+link vscode/settings.json "$HOME/.config/Code - OSS/User/settings.json"
+link vscode/theme "$HOME/.vscode-oss/extensions/cinder.cinder-theme-1.0.0"
+python3 - "$HOME/.vscode-oss/extensions" <<'PY'
+import json, os, sys
+d = sys.argv[1]; p = os.path.join(d, "extensions.json"); rel = "cinder.cinder-theme-1.0.0"
+exts = json.load(open(p)) if os.path.exists(p) else []
+if not any(e.get("relativeLocation") == rel for e in exts):
+    exts.append({"identifier": {"id": "cinder.cinder-theme"}, "version": "1.0.0",
+                 "location": {"$mid": 1, "path": os.path.join(d, rel), "scheme": "file"},
+                 "relativeLocation": rel, "metadata": {"source": "resource"}})
+    json.dump(exts, open(p, "w"))
+PY
+"$D/bin/code-build" --force
+# the app menu entry starts the patched copy
+mkdir -p "$HOME/.local/share/applications"
+sed "s|^Exec=code-oss|Exec=$HOME/.local/bin/code-oss|" /usr/share/applications/code-oss.desktop \
+    > "$HOME/.local/share/applications/code-oss.desktop"
+# Discord Phoenix with our own Sunbird build (bin/sunbird-build, source in ~/src/sunbird)
+if [[ -d $HOME/src/sunbird ]]; then
+    "$D/bin/sunbird-build" >/dev/null
+    # named like the system entry so it replaces it: "Discord" in the launcher and
+    # discord:// links start Phoenix, and there is no second entry for the old client
+    rm -f "$HOME/.local/share/applications/discord-phoenix.desktop"
+    cat > "$HOME/.local/share/applications/discord.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Discord
+Comment=Discord Phoenix, Discord's Rust client, with Sunbird
+Exec=$D/bin/discord-phoenix %U
+Icon=discord
+StartupWMClass=discord
+Terminal=false
+Categories=Network;InstantMessaging;
+MimeType=x-scheme-handler/discord;
+EOF
+fi
+# Dark Reader (MIT) restyles every page in the scheme's colours. Fetched, not in git;
+# apply-theme patches its defaults from background/index.js.orig into index.js.
+drv=4.9.137; dr=helium/darkreader
+if [[ ! -s $dr/background/index.js.orig || $(cat "$dr/.version" 2>/dev/null) != "$drv" ]]; then
+    tmp=$(mktemp -d)
+    if curl -sfL -o "$tmp/dr.zip" "https://github.com/darkreader/darkreader/releases/download/v$drv/darkreader-chrome-mv3.zip"; then
+        rm -rf "$dr" && mkdir -p "$dr" && unzip -q "$tmp/dr.zip" -d "$dr" &&
+            mv "$dr/background/index.js" "$dr/background/index.js.orig" && echo "$drv" > "$dr/.version"
+    else echo "could not fetch Dark Reader"; fi
+    rm -rf "$tmp"
+fi
+if [[ -s $HOME/.local/share/icloud/password ]]; then systemctl --user enable --now calendar-sync.timer; fi
+# Secret Service (gnome-keyring): apps keep logins in it (Discord's session needs one).
+# The "login" keyring has no password and unlocks by itself; its file is private to the
+# user. Switch to a PAM-unlocked password once there's a greeter.
+keyrings=$HOME/.local/share/keyrings
+if [[ ! -e $keyrings/login.keyring ]]; then
+    mkdir -p "$keyrings"; chmod 700 "$keyrings"
+    printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > "$keyrings/login.keyring"
+    chmod 600 "$keyrings/login.keyring"
+fi
+[[ -e $keyrings/default ]] || { printf login > "$keyrings/default"; chmod 600 "$keyrings/default"; }
+systemctl --user enable --now gnome-keyring-daemon.socket
+# night light: hyprsunset, driven by quickshell from the sun (starts neutral)
+systemctl --user daemon-reload
+systemctl --user enable --now hyprsunset.service
+
+# Discord with Vencord + Cinder (bin/discord-build): keep the patch across Discord updates
+if [[ -f $HOME/src/vencord/dist/patcher.js ]]; then systemctl --user enable --now discord-reinject.path; fi
+# Spotify: Cinder via Spicetify, once spotify-launcher has downloaded it and you've logged in
+if [[ -s $HOME/.config/spotify/prefs ]]; then "$D/bin/spotify-mod" && systemctl --user enable --now spotify-remod.path; fi
+"$D/bin/fredoka-static" || echo "could not make Fredoka Static (python-fonttools)"
+fc-cache -f >/dev/null
+
+say "theme (generates colours, GTK/Qt, icons, shell, fastfetch)"
+"$D/bin/apply-theme"
+"$D/bin/build-shaders"
+
+
+say "brightness"
+"$D/bin/brightness" --detect || echo "no DDC/CI monitors found (fine)"
+
+say "done"
+cat <<'MSG'
+Not covered by this script (by design):
+  - your fastfetch logo: bin/fetch-logo <image> --tint  (kept out of git)
+  - Samsung Odyssey G5: picture mode Custom, colour preset sRGB (set on the monitor)
+  - monitor brightness match: bin/brightness --match
+Log out and back in to start everything.
+MSG

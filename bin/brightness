@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Monitor brightness over DDC/CI (ddcutil), paced so slow monitors cope.
+
+  brightness            show current brightness (%)
+  brightness +5 / -5    change every monitor by 5% (each from its own level)
+  brightness 40         set every monitor to 40%
+  brightness --detect   re-detect monitors (after plugging/unplugging)
+  brightness --match    match the monitors by eye (dim + bright point)
+
+After --match, one level (0-100) drives every monitor through its matched
+curve, so equal numbers look equally bright. Monitors listed under "manual"
+in config/brightness.json are never written to. "unsafeModes" lists picture
+modes (VCP 0xDC) in which a monitor must not be written to: the Samsung
+restarts on DDC writes in its Games mode (5) but is fine in Custom (9). An
+unreadable mode also counts as unsafe. The reference monitor uses the
+level as its own percentage; the others follow their curves.
+
+Requests only update a target; one background worker applies the newest
+target with a single, slow command per monitor. Holding a key can't flood a
+monitor (Samsung panels misapply bursts of DDC writes).
+"""
+import fcntl, json, os, subprocess, sys, threading
+
+CACHE = os.path.expanduser("~/.cache/brightness")
+DISPLAYS = os.path.join(CACHE, "displays.json")
+TARGET = os.path.join(CACHE, "target")
+LOCK = os.path.join(CACHE, "lock")
+PROFILE = os.path.expanduser("~/dotfiles/config/brightness.json")
+LEVEL = os.path.join(CACHE, "level")
+MATCH_POINTS = (15, 60)      # reference levels matched by eye
+SLOW = {"SAM": 4.0}          # sleep multiplier by manufacturer id; default 2
+
+
+def ddc(d, *args):
+    cmd = ["ddcutil", "--bus", str(d["bus"]), "--sleep-multiplier", str(d["sleep"]),
+           "--noverify", "--maxtries", "1,1,1", *args]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+
+
+def detect():
+    out = subprocess.run(["ddcutil", "detect", "--terse"], capture_output=True, text=True,
+                         timeout=60).stdout
+    displays, cur = [], None
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("Display"):
+            cur = {}
+            displays.append(cur)
+        elif cur is not None and line.startswith("I2C bus:"):
+            cur["bus"] = int(line.rsplit("-", 1)[1])
+        elif cur is not None and line.startswith("Monitor:"):
+            parts = line.split(":", 1)[1].strip().split(":")
+            cur["mfg"], cur["model"] = parts[0], parts[1] if len(parts) > 1 else ""
+    manual = set((profile() or {}).get("manual", []))
+    for d in displays:
+        d["sleep"] = SLOW.get(d.get("mfg", ""), 2.0)
+        if name(d) in manual:
+            d["max"], d["percent"] = 100, 50
+            continue
+        r = ddc(d, "getvcp", "10", "--brief")
+        f = r.stdout.split()          # "VCP 10 C <cur> <max>"
+        d["max"] = int(f[4]) if len(f) >= 5 else 100
+        d["percent"] = round(int(f[3]) * 100 / d["max"]) if len(f) >= 5 else 50
+    os.makedirs(CACHE, exist_ok=True)
+    with open(DISPLAYS, "w") as fh:
+        json.dump(displays, fh, indent=2)
+    return displays
+
+
+def load():
+    if not os.path.exists(DISPLAYS):
+        return detect()
+    with open(DISPLAYS) as fh:
+        return json.load(fh)
+
+
+def targets(displays):
+    """{bus: percent} wanted for each monitor (last request, else last known)."""
+    want = {str(d["bus"]): d["percent"] for d in displays}
+    if os.path.exists(TARGET):
+        with open(TARGET) as fh:
+            want.update(json.load(fh))
+    return want
+
+
+def picture_mode(d):
+    """VCP 0xDC display mode as an int (Samsung: 5 = Games, 9 = Custom), or None."""
+    try:
+        f = ddc(d, "getvcp", "dc", "--brief").stdout.split()   # "VCP DC SNC x09"
+        return int(f[3].lstrip("x"), 16)
+    except Exception:
+        return None
+
+
+def worker():
+    """Apply the newest target until it stops changing. One worker at a time."""
+    with open(LOCK, "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return                          # a worker is already running; it will pick it up
+        displays = load()
+        applied = None
+        while True:
+            want = targets(displays)
+            if want == applied:
+                break
+            threads = []
+            prof = profile() or {}
+            manual = set(prof.get("manual", []))
+            unsafe = prof.get("unsafeModes", {})
+            for d in displays:
+                if name(d) in manual:
+                    continue                # never write to this monitor
+                if name(d) in unsafe and picture_mode(d) in unsafe[name(d)] + [None]:
+                    continue                # this picture mode restarts the monitor on writes
+                pct = want[str(d["bus"])]
+                if applied and applied.get(str(d["bus"])) == pct:
+                    continue
+                raw = max(0, min(d["max"], round(pct * d["max"] / 100)))
+                threads.append(threading.Thread(target=ddc, args=(d, "setvcp", "10", str(raw))))
+                d["percent"] = pct
+            for t in threads: t.start()
+            for t in threads: t.join()
+            applied = want
+        with open(DISPLAYS, "w") as fh:
+            json.dump(displays, fh, indent=2)
+
+
+def name(d):
+    return d.get("model", "?").rstrip("-")
+
+
+def profile():
+    if os.path.exists(PROFILE):
+        with open(PROFILE) as fh:
+            return json.load(fh)
+    return None
+
+
+def curve(points, level):
+    """Piecewise-linear through (0,0) + matched points, extended past the last."""
+    pts = [(0, 0)] + sorted((a, b) for a, b in points)
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if level <= x1:
+            return y0 + (y1 - y0) * (level - x0) / max(1e-6, x1 - x0)
+    (x0, y0), (x1, y1) = pts[-2], pts[-1]
+    return y1 + (y1 - y0) * (level - x1) / max(1e-6, x1 - x0)
+
+
+def per_monitor(displays, prof, level):
+    out = {}
+    for d in displays:
+        pts = prof["curves"].get(name(d))
+        v = level if pts is None else curve(pts, level)
+        out[str(d["bus"])] = max(0, min(100, round(v)))
+    return out
+
+
+def apply(want):
+    with open(TARGET, "w") as fh:
+        json.dump(want, fh)
+    subprocess.Popen([os.path.abspath(sys.argv[0]), "--worker"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def match(displays):
+    import termios, tty
+    if len(displays) < 2:
+        sys.exit("only one monitor: nothing to match")
+    ref = max(displays, key=lambda d: d["max"] == 50 or d.get("mfg") == "SAM")
+    print(f"Reference: {name(ref)}. For each step, adjust the other monitor until both")
+    print("look equally bright (look at a white or grey area on each).")
+    print("  ← →  other monitor dimmer / brighter")
+    print(f"  ↑ ↓  {name(ref)} brighter / dimmer (if the other one runs out of range)")
+    print("  [ ]  step 1 / 5     Enter  matched     q  cancel\n")
+    before = targets(displays)
+    curves, fd = {}, sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        for other in [d for d in displays if d is not ref]:
+            pts = []
+            for lv in MATCH_POINTS:
+                guess = min(100, round(curve(pts, lv))) if pts else round(lv * 0.4)
+                step = 1
+                while True:
+                    apply({str(ref["bus"]): lv, str(other["bus"]): guess})
+                    sys.stdout.write(f"\r  {name(ref)} {lv}%   {name(other)} {guess}%   step {step}      ")
+                    sys.stdout.flush()
+                    ch = sys.stdin.read(1)
+                    if ch == "\x1b":
+                        ch = {"[C": "+", "[D": "-", "[A": "^", "[B": "v"}.get(sys.stdin.read(2), "q")
+                    if ch == "^": lv = min(100, lv + step)
+                    elif ch == "v": lv = max(1, lv - step)
+                    elif ch == "+": guess = min(100, guess + step)
+                    elif ch == "-": guess = max(0, guess - step)
+                    elif ch == "[": step = 1
+                    elif ch == "]": step = 5
+                    elif ch in "\r\n": break
+                    elif ch == "q":
+                        apply(before); print("\n  cancelled."); return
+                pts.append([lv, guess])
+                print()
+            curves[name(other)] = pts
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    os.makedirs(os.path.dirname(PROFILE), exist_ok=True)
+    saved = profile() or {}                 # keep other settings (unsafeModes, ...)
+    saved.update({"reference": name(ref), "curves": curves})
+    with open(PROFILE, "w") as fh:
+        json.dump(saved, fh, indent=2)
+        fh.write("\n")
+    with open(LEVEL, "w") as fh:
+        fh.write(str(MATCH_POINTS[0]))
+    apply(per_monitor(displays, saved, MATCH_POINTS[0]))
+    print(f"  saved. Both monitors now follow one level ({MATCH_POINTS[0]}%).")
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__.strip()); return
+    if args and args[0] == "--worker":
+        worker(); return
+    os.makedirs(CACHE, exist_ok=True)
+    if args and args[0] == "--detect":
+        for d in detect():
+            print(f"{d.get('mfg','?')} {d.get('model','?')}   bus {d['bus']}   max {d['max']}   {d['percent']}%")
+        return
+    displays = load()
+    if args and args[0] == "--match":
+        match(displays); return
+    prof = profile()
+    if prof:                                   # matched: one shared level
+        level = int(open(LEVEL).read()) if os.path.exists(LEVEL) else MATCH_POINTS[0]
+        if args:
+            a = args[0]
+            level = max(0, min(100, level + int(a) if a[0] in "+-" else int(a)))
+            with open(LEVEL, "w") as fh:
+                fh.write(str(level))
+            apply(per_monitor(displays, prof, level))
+        print(f"{level}%")
+        return
+    want = targets(displays)
+    if args:
+        a = args[0]
+        for bus in want:
+            v = want[bus] + int(a) if a[0] in "+-" else int(a)
+            want[bus] = max(0, min(100, v))
+        apply(want)
+    names = {str(d["bus"]): d.get("model", "?").rstrip("-") for d in displays}
+    print("   ".join(f"{names[b]} {p}%" for b, p in want.items()))
+
+
+if __name__ == "__main__":
+    main()

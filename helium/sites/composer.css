@@ -1,0 +1,77 @@
+/* Composer (composer.betterlyrics.org): its theme tokens pointed at the Cinder scheme
+   (cinder.css), square corners, flat surfaces and the Cinder fonts.
+   Composer writes its theme onto <html> as inline custom properties, so the colours
+   here need !important to win. They only apply while a dark theme is picked, so a light
+   preset still works. The matching in-app theme is the ctm1 code in composer-theme.txt. */
+
+html:root[data-scheme="dark"] {
+  color-scheme: dark !important;
+
+  /* surfaces, darkest to lightest */
+  --color-composer-bg-dark: color-mix(in oklab, var(--cinder-bg) 70%, black) !important;
+  --color-composer-bg: var(--cinder-bg) !important;
+  --color-composer-bg-elevated: var(--cinder-surface) !important;
+  --color-composer-overlay: color-mix(in srgb, black 30%, transparent) !important;
+  --color-composer-overlay-hover: color-mix(in srgb, black 40%, transparent) !important;
+
+  /* text */
+  --color-composer-text: var(--cinder-text) !important;
+  --color-composer-text-secondary: color-mix(in oklab, var(--cinder-text) 60%, var(--cinder-textDim)) !important;
+  --color-composer-text-muted: var(--cinder-textDim) !important;
+  --color-composer-text-disabled: var(--cinder-textMute) !important;
+  --color-composer-text-tertiary: var(--cinder-textDim) !important;
+  --color-composer-text-faint: var(--cinder-textMute) !important;
+
+  /* controls: solid fills and 1px lines from the bar colours */
+  --color-composer-button: var(--cinder-overlay) !important;
+  --color-composer-button-hover: var(--cinder-bar) !important;
+  --color-composer-input: var(--cinder-surface) !important;
+  --color-composer-border: var(--cinder-bar) !important;
+  --color-composer-border-hover: var(--cinder-barBorder) !important;
+
+  /* accent */
+  --color-composer-accent: var(--cinder-accent) !important;
+  --color-composer-accent-dark: color-mix(in oklab, var(--cinder-accent) 88%, black) !important;
+  --color-composer-accent-darker: color-mix(in oklab, var(--cinder-accent) 74%, black) !important;
+  --color-composer-accent-text: var(--cinder-accent2) !important;
+  --color-composer-on-accent: var(--cinder-onAccent) !important;
+  --color-composer-accent-warm: var(--cinder-accent2) !important;
+  --color-composer-link: var(--cinder-accent2) !important;
+
+  /* states */
+  --color-composer-error: var(--cinder-error) !important;
+  --color-composer-error-text: color-mix(in oklab, var(--cinder-error) 18%, var(--cinder-text)) !important;
+  --color-composer-warning: var(--cinder-warn) !important;
+  --color-composer-explicit: var(--cinder-error) !important;
+  --color-composer-positive: var(--cinder-success) !important;
+  --color-composer-negative: var(--cinder-error) !important;
+
+  /* waveform */
+  --color-composer-wave: var(--cinder-barBorder) !important;
+  --color-composer-wave-progress: var(--cinder-accent) !important;
+  --color-composer-snap: var(--cinder-warn) !important;
+  --color-composer-onset: var(--cinder-info) !important;
+}
+
+/* Flat: Composer's derived layer gives panels, keys and word blocks a lit top edge and
+   drop shadows. Keep the 1px outlines, drop the light and the depth. */
+html:root {
+  --lift-top: 0 !important;
+  --highlight: transparent !important;
+  --shade-strength: 0 !important;
+  --raised-edge: inset 0 0 0 1px var(--edge) !important;
+  --well-edge: inset 0 0 0 1px var(--edge) !important;
+  --float-shadow: inset 0 0 0 1px var(--edge-strong) !important;
+  --word-elev: inset 0 0 0 1px var(--edge) !important;
+
+  --font-sans: var(--cinder-font-ui) !important;
+  --font-mono: var(--cinder-font-mono) !important;
+  --blyrics-font-family: var(--cinder-font-ui) !important;
+}
+
+/* no rounding, anywhere */
+*,
+*::before,
+*::after {
+  border-radius: 0 !important;
+}

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Spotify, Cinder style: Spicetify (fetched into ~/.local/share/spicetify, no root)
+# patches the Spotify that spotify-launcher keeps in the home folder, with the Cinder
+# theme (spicetify/Themes/Cinder: color.ini from apply-theme, user.css), the full-screen
+# now-playing view and synced lyrics.
+#   spotify-mod            set up (or after a scheme switch: re-apply), restart Spotify
+#   spotify-mod --reapply  patch again after spotify-launcher updated Spotify
+#                          (spotify-remod.path runs this); Spotify isn't restarted
+set -euo pipefail
+ver=2.46.7
+home=${XDG_DATA_HOME:-$HOME/.local/share}/spicetify
+spotify=${XDG_DATA_HOME:-$HOME/.local/share}/spotify-launcher/install/usr/share/spotify
+cfgdir=${XDG_CONFIG_HOME:-$HOME/.config}/spicetify
+dots=$HOME/dotfiles
+
+if [[ ! -x $spotify/spotify ]]; then
+    echo "Spotify isn't downloaded yet: install spotify-launcher, start it once and log in"; exit 1
+fi
+if [[ ! -s ${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs ]]; then
+    echo "Spotify has no prefs file yet: start it once and log in, then run this again"; exit 1
+fi
+
+# Spicetify itself, pinned
+if [[ $(cat "$home/.version" 2>/dev/null) != "$ver" ]]; then
+    tmp=$(mktemp -d)
+    curl -sfL -o "$tmp/s.tgz" "https://github.com/spicetify/cli/releases/download/v$ver/spicetify-$ver-linux-amd64.tar.gz"
+    rm -rf "$home" && mkdir -p "$home" && tar xzf "$tmp/s.tgz" -C "$home" && echo "$ver" > "$home/.version"
+    rm -rf "$tmp"
+    mkdir -p "$HOME/.local/bin" && ln -sf "$home/spicetify" "$HOME/.local/bin/spicetify"
+fi
+sp=$home/spicetify
+
+mkdir -p "$cfgdir/Themes"
+[[ -L $cfgdir/Themes/Cinder ]] || { rm -rf "$cfgdir/Themes/Cinder"; ln -s "$dots/spicetify/Themes/Cinder" "$cfgdir/Themes/Cinder"; }
+[[ -f $cfgdir/config-xpui.ini ]] || "$sp" -q config >/dev/null 2>&1 || true
+
+"$sp" -q config spotify_path "$spotify" prefs_path "${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs"
+"$sp" -q config current_theme Cinder color_scheme Cinder inject_css 1 replace_colors 1 \
+    overwrite_assets 0 inject_theme_js 0 check_spicetify_update 0 always_enable_devtools 0
+"$sp" -q config extensions fullAppDisplay.js custom_apps lyrics-plus
+
+if [[ ${1:-} == --reapply ]]; then
+    # only a fresh Spotify brings its packed xpui.spa back (a patched one has it
+    # unpacked); without that, this run was set off by our own patching
+    [[ -f $spotify/Apps/xpui.spa ]] || exit 0
+    # the old backup is stale
+    "$sp" -q -n restore backup apply || "$sp" -q -n backup apply
+else
+    "$sp" -q backup apply 2>/dev/null || "$sp" -q restore backup apply
+fi
+echo "Spotify patched with Cinder"

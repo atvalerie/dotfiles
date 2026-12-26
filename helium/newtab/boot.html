@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- Helium's new tab (--custom-ntp in helium/flags.conf) points here, not at the
+     extension: on a cold start the first tab opens before the command-line
+     extension is loaded and would be blocked. This waits until the extension's
+     page answers, then swaps to it. -->
+<html><head><meta charset="utf-8"><title>New tab</title>
+<script src="cinder.js"></script>
+<style>html { background: #1a110c; } body { margin: 0; }</style>
+<script>
+document.documentElement.style.background = window.CINDER?.colors?.bg || "#1a110c";
+// An unpacked extension's id comes from its folder: the first 32 hex digits of the
+// SHA-256 of the path, with 0-f written as a-p. This page sits in that folder.
+async function extensionId() {
+  const dir = decodeURIComponent(location.pathname).replace(/\/+/g, "/").replace(/\/[^/]*$/, "");
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dir)));
+  return Array.from(hash.slice(0, 16), b => String.fromCharCode(97 + (b >> 4), 97 + (b & 15))).join("");
+}
+extensionId().then(id => {
+  const page = "chrome-extension://" + id + "/newtab.html";
+  (function go(n) {
+    fetch(page, { cache: "no-store" })
+      .then(() => location.replace(page))
+      .catch(() => n < 100 && setTimeout(() => go(n + 1), 50));
+  })(0);
+});
+</script></head><body></body></html>

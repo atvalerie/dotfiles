@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Turn an image into the fastfetch logo, privately and locally.
+
+  fetch-logo IMAGE [--mode outline|ascii|blocks|image] [--width N] [--detail 1-10]
+                   [--tint] [--stats]
+  fetch-logo --show        print the current logo
+  fetch-logo --rebuild     re-render the saved image with the current scheme
+                           (apply-theme runs this; prints nothing about the image)
+
+Modes:
+  outline line art in | - _ / \\ , coloured from the scheme (default).
+          Traces boundaries between colours (and dark outlines), one
+          character thick. --detail picks how many weaker edges to keep.
+  ascii   ASCII characters, recoloured into the scheme by brightness
+  blocks  chafa block art in the image's own colours
+  image   the real picture, drawn with kitty's graphics protocol. Cleaned up
+          automatically: frame trimmed, background made transparent, cropped.
+          --tint recolours it onto the scheme (dark brown -> orange -> cream).
+
+The source image is copied to ~/.local/share/fastfetch/ and the result is
+written there too, outside the dotfiles repo. The logo is only printed when
+output goes to a real terminal, so it never ends up in a pipe, log or git diff.
+"""
+import json, math, os, re, shutil, subprocess, sys
+
+DATA = os.path.expanduser("~/.local/share/fastfetch")
+STATE = os.path.join(DATA, "logo.json")
+SCHEME = os.path.expanduser("~/dotfiles/theme/current.json")
+STATS = {}  # numbers about the image (never its content), shown with --stats
+
+
+# ---------------------------------------------------------------- colours
+
+def hexrgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def ramp():
+    """Dark -> light palette colours from the active scheme."""
+    with open(SCHEME) as f:
+        c = json.load(f)["colors"]
+    return [hexrgb(c[k]) for k in ("border", "accentDim", "accent", "accent2", "text")]
+
+
+def lum(r, g, b):
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+
+
+def fg(rgb):
+    return "\033[38;2;%d;%d;%dm" % rgb
+
+
+# ---------------------------------------------------------------- chafa modes
+
+def chafa(src, width, symbols):
+    cmd = ["chafa", "--format", "symbols", "--colors", "full", "--size", f"{width}x{width}",
+           "--symbols", symbols, "--animate", "off", "--polite", "on", src]
+    if symbols == "ascii":
+        cmd[1:1] = ["--fg-only"]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        sys.exit("chafa failed (is the file an image?)")
+    return res.stdout
+
+
+def tint(text):
+    cols = ramp()
+
+    def sub(m):
+        i = min(len(cols) - 1, int(lum(*map(int, m.groups())) * len(cols)))
+        return fg(cols[i])
+    return re.sub(r"\x1b\[38;2;(\d+);(\d+);(\d+)m", sub, text)
+
+
+# ---------------------------------------------------------------- outline tracer
+
+def sample_rgb(src, cols):
+    """The image as a grid of RGB (0..1), `cols` cells wide, read from chafa's
+    space-symbol output (each cell's colour). Transparent areas are white."""
+    res = subprocess.run(["chafa", "--format", "symbols", "--colors", "full", "--symbols", "space",
+                          "--size", f"{cols}x{cols * 2}", "--animate", "off", "--polite", "on",
+                          "--bg", "ffffff", src], capture_output=True, text=True)
+    if res.returncode != 0:
+        sys.exit("chafa failed (is the file an image?)")
+    white = (1.0, 1.0, 1.0)
+    grid = []
+    for line in res.stdout.splitlines():
+        row, fgc, bgc, rev = [], white, white, False
+        for m in re.finditer(r"\x1b\[([0-9;]*)m|([^\x1b])", line):
+            if m.group(2) is not None:                 # a printed cell
+                row.append(fgc if rev else bgc)
+                continue
+            codes = [int(x) if x else 0 for x in m.group(1).split(";")]
+            i = 0
+            while i < len(codes):
+                c = codes[i]
+                if c == 0:
+                    fgc, bgc, rev = white, white, False
+                elif c == 7:
+                    rev = True
+                elif c == 27:
+                    rev = False
+                elif c in (38, 48) and i + 4 < len(codes) and codes[i + 1] == 2:
+                    v = tuple(x / 255 for x in codes[i + 2:i + 5])
+                    if c == 38:
+                        fgc = v
+                    else:
+                        bgc = v
+                    i += 4
+                i += 1
+        if row:
+            grid.append(row)
+    w = max(len(r) for r in grid)
+    return [r + [white] * (w - len(r)) for r in grid]
+
+
+def trace(src, width, detail):
+    """Colour-edge line art.
+
+    Sample at k x the output resolution, compute the colour gradient (Di Zenzo
+    structure tensor over R, G, B), then per output cell: edge strength and
+    direction. Keep the strongest cells (by --detail), thin each stroke to one
+    character, and pick | - _ / \\ from the direction."""
+    k = 4
+    g = sample_rgb(src, width * k)
+    H, W = len(g), len(g[0])
+    # ignore the image's own outermost pixels (frames, borders)
+    g[0], g[-1] = list(g[1]), list(g[-2])
+    for r in g:
+        r[0], r[-1] = r[1], r[-2]
+
+    def px(y, x):
+        return g[min(H - 1, max(0, y))][min(W - 1, max(0, x))]
+
+    # per-subcell tensor components
+    jxx = [[0.0] * W for _ in range(H)]
+    jyy = [[0.0] * W for _ in range(H)]
+    jxy = [[0.0] * W for _ in range(H)]
+    for y in range(H):
+        for x in range(W):
+            a, b, c = px(y - 1, x - 1), px(y - 1, x), px(y - 1, x + 1)
+            d, f = px(y, x - 1), px(y, x + 1)
+            p, q, r = px(y + 1, x - 1), px(y + 1, x), px(y + 1, x + 1)
+            for ch in range(3):
+                gx = (c[ch] + 2 * f[ch] + r[ch]) - (a[ch] + 2 * d[ch] + p[ch])
+                gy = ((p[ch] + 2 * q[ch] + r[ch]) - (a[ch] + 2 * b[ch] + c[ch])) * 0.5
+                jxx[y][x] += gx * gx
+                jyy[y][x] += gy * gy
+                jxy[y][x] += gx * gy
+
+    # --- Canny-style edges at sub-cell resolution -------------------------
+    # strength + direction per sub-cell (lightly smoothed tensor)
+    def smooth(m):
+        out = [[0.0] * W for _ in range(H)]
+        for y in range(H):
+            for x in range(W):
+                acc = wsum = 0.0
+                for dy, dx, w in ((0, 0, 4), (-1, 0, 2), (1, 0, 2), (0, -1, 2), (0, 1, 2),
+                                  (-1, -1, 1), (-1, 1, 1), (1, -1, 1), (1, 1, 1)):
+                    yy, xx = y + dy, x + dx
+                    if 0 <= yy < H and 0 <= xx < W:
+                        acc += m[yy][xx] * w; wsum += w
+                out[y][x] = acc / wsum
+        return out
+    jxx, jyy, jxy = smooth(jxx), smooth(jyy), smooth(jxy)
+    mag = [[0.0] * W for _ in range(H)]
+    ang = [[0.0] * W for _ in range(H)]
+    for y in range(H):
+        for x in range(W):
+            a_, b_, c_ = jxx[y][x], jyy[y][x], jxy[y][x]
+            mag[y][x] = math.sqrt(0.5 * (a_ + b_ + math.sqrt((a_ - b_) ** 2 + 4 * c_ * c_)))
+            ang[y][x] = 0.5 * math.atan2(2 * c_, a_ - b_)
+    # non-maximum suppression along the gradient (in grid steps: rows are 2x tall)
+    thin = [[0.0] * W for _ in range(H)]
+    for y in range(1, H - 1):
+        for x in range(1, W - 1):
+            t = ang[y][x]
+            dx, dy = math.cos(t), math.sin(t) * 0.5
+            n = max(abs(dx), abs(dy))
+            sx, sy = round(dx / n), round(dy / n)
+            m = mag[y][x]
+            if m >= mag[y + sy][x + sx] and m >= mag[y - sy][x - sx]:
+                thin[y][x] = m
+    # hysteresis: strong edges, plus weaker edges connected to them
+    vals = sorted(v for r in thin for v in r if v > 0.02)
+    if not vals:
+        return ""
+    detail = max(1, min(10, detail))
+    high = vals[int(len(vals) * (0.55 - detail * 0.04))]   # detail 1..10 -> top 49%..85%
+    low = high * 0.35
+    edge = [[False] * W for _ in range(H)]
+    stack = [(y, x) for y in range(H) for x in range(W) if thin[y][x] >= high]
+    for y, x in stack:
+        edge[y][x] = True
+    while stack:
+        y, x = stack.pop()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                yy, xx = y + dy, x + dx
+                if 0 <= yy < H and 0 <= xx < W and not edge[yy][xx] and thin[yy][xx] >= low:
+                    edge[yy][xx] = True
+                    stack.append((yy, xx))
+    STATS.update(edge_pixels=sum(map(sum, edge)), high=round(high, 2))
+
+    # --- per character cell: is there an edge, and which way does it run ---
+    CH, CW = H // k, W // k
+    cells = [[None] * CW for _ in range(CH)]
+    for cy in range(CH):
+        for cx in range(CW):
+            sxx = syy = sxy = strength = 0.0
+            rows = [0.0] * k
+            for y in range(k):
+                for x in range(k):
+                    Y, X = cy * k + y, cx * k + x
+                    if edge[Y][X]:
+                        w = mag[Y][X]
+                        sxx += jxx[Y][X]; syy += jyy[Y][X]; sxy += jxy[Y][X]
+                        rows[y] += w
+                        strength += w
+            if strength > 0:
+                theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
+                cells[cy][cx] = (strength, theta, rows)
+    present = sorted(c[0] for r in cells for c in r if c)
+    strong = present[int(len(present) * 0.7)] if present else 0
+
+    def char(theta, rows):
+        d = (math.degrees(theta) + 90) % 180               # edge direction
+        if d < 22.5 or d >= 157.5:
+            centre = sum(i * v for i, v in enumerate(rows)) / (sum(rows) or 1) / (k - 1)
+            return "_" if centre > 0.6 else "-"
+        if d < 67.5:
+            return "\\"
+        if d < 112.5:
+            return "|"
+        return "/"
+
+    cand = [[None] * CW for _ in range(CH)]
+    for cy in range(CH):
+        for cx in range(CW):
+            if cells[cy][cx]:
+                m, theta, rows = cells[cy][cx]
+                cand[cy][cx] = (char(theta, rows), m)
+
+    # thin to one character: a cell gives way to a stronger neighbour across
+    # its stroke (ties go to the top/left cell)
+    across = {"|": ((0, -1), (0, 1)), "-": ((-1, 0), (1, 0)), "_": ((-1, 0), (1, 0)),
+              "\\": ((-1, 1), (1, -1), (0, -1), (0, 1)),
+              "/": ((-1, -1), (1, 1), (0, -1), (0, 1))}
+    cols = ramp()
+    lines = []
+    for cy in range(CH):
+        out = ""
+        for cx in range(CW):
+            c = cand[cy][cx]
+            keep_it = c is not None
+            if keep_it:
+                for dy, dx in across[c[0]]:
+                    ny, nx = cy + dy, cx + dx
+                    if not (0 <= ny < CH and 0 <= nx < CW) or cand[ny][nx] is None:
+                        continue
+                    if dy == 0 and c[0] in "/\\" and cand[ny][nx][0] != c[0]:
+                        continue  # side-by-side diagonals only compete on the same stroke
+                    theirs = cand[ny][nx][1]
+                    if theirs > c[1] or (theirs == c[1] and (dy, dx) < (0, 0)):
+                        keep_it = False
+                        break
+            if keep_it:
+                out += fg(cols[3] if c[1] >= strong else cols[2]) + c[0]
+            else:
+                out += " "
+        lines.append(out.rstrip() + "\033[0m")
+    blank = lambda l: not l.replace("\033[0m", "").strip()
+    while lines and blank(lines[-1]):
+        lines.pop()
+    while lines and blank(lines[0]):
+        lines.pop(0)
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- image mode
+
+def magick(*args, capture=False):
+    if not shutil.which("magick"):
+        sys.exit("ImageMagick is not installed:  sudo pacman -S imagemagick")
+    res = subprocess.run(["magick", *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        last = res.stderr.strip().splitlines()[-1] if res.stderr.strip() else "unknown error"
+        sys.exit("ImageMagick failed: " + last)
+    return res.stdout.strip() if capture else None
+
+
+def clean_image(src, out, tint_it):
+    """Trim the frame, make the background transparent (the colour at the
+    edges, only where it connects to them), crop to the content, and
+    optionally gradient-map the picture onto the scheme's colours."""
+    # background = colour just inside the top-left corner, past any frame
+    bg = magick(src, "-shave", "3x3", "-format", "%[pixel:p{0,0}]", "info:", capture=True)
+    magick(src, "-shave", "2x2",
+           # pad with the background colour so one flood fill reaches every edge
+           "-bordercolor", bg, "-border", "1",
+           "-alpha", "set", "-fuzz", "14%", "-fill", "none", "-draw", "alpha 0,0 floodfill",
+           "-shave", "1x1",
+           # pull the cut edge in by a pixel and soften it (no light fringe)
+           "-channel", "A", "-morphology", "Erode", "Disk:1", "-blur", "0x0.6", "+channel",
+           "-trim", "+repage", out)
+    if tint_it:
+        clut = os.path.join(DATA, "clut.png")
+        alpha = os.path.join(DATA, "alpha.png")
+        cols = ["#%02x%02x%02x" % c for c in ramp()]
+        magick(*[f"xc:{c}" for c in cols], "+append", "-filter", "triangle", "-resize", "256x1!", clut)
+        magick(out, "-alpha", "extract", alpha)
+        magick(out, "-alpha", "off", "-colorspace", "gray", clut, "-clut",
+               alpha, "-compose", "CopyOpacity", "-composite", out)
+        os.remove(clut)
+        os.remove(alpha)
+
+
+# ---------------------------------------------------------------- state
+
+def render(state):
+    src, mode, width = state["source"], state["mode"], state["width"]
+    for old in ("logo.txt", "logo.png"):
+        p = os.path.join(DATA, old)
+        if os.path.exists(p):
+            os.remove(p)
+    if mode == "image":
+        clean_image(src, os.path.join(DATA, "logo.png"), state.get("tint", False))
+        return
+    if not shutil.which("chafa"):
+        sys.exit("chafa is not installed:  sudo pacman -S chafa")
+    if mode == "outline":
+        out = trace(src, width, state.get("detail", 5))
+    else:
+        out = chafa(src, width, "ascii" if mode == "ascii" else "block+border+space")
+        if mode == "ascii":
+            out = tint(out)
+    with open(os.path.join(DATA, "logo.txt"), "w") as f:
+        f.write(out.rstrip("\n") + "\033[0m\n")
+
+
+def show():
+    """Print the current logo, but only to an actual terminal."""
+    if not sys.stdout.isatty():
+        print("(not a terminal; logo not printed)")
+        return
+    if not os.path.exists(STATE):
+        print("no logo set yet")
+        return
+    with open(STATE) as f:
+        state = json.load(f)
+    if state["mode"] == "image":
+        subprocess.run(["kitten", "icat", "--align", "left", os.path.join(DATA, "logo.png")])
+    else:
+        with open(os.path.join(DATA, "logo.txt")) as f:
+            print(f.read())
+
+
+def opt(args, name, default, cast=str):
+    return cast(args[args.index(name) + 1]) if name in args else default
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return
+    os.makedirs(DATA, exist_ok=True)
+    if args[0] == "--show":
+        show()
+        return
+    if args[0] == "--rebuild":
+        if os.path.exists(STATE):
+            with open(STATE) as f:
+                render(json.load(f))
+        return
+    src = os.path.expanduser(args[0])
+    if not os.path.isfile(src):
+        sys.exit(f"not a file: {src}")
+    mode = opt(args, "--mode", "outline")
+    if mode not in ("outline", "ascii", "blocks", "image"):
+        sys.exit("mode must be outline, ascii, blocks or image")
+    # pictures read well small; text art needs room
+    state = {"mode": mode, "width": opt(args, "--width", 28 if mode == "image" else 48, int),
+             "detail": opt(args, "--detail", 5, int), "tint": "--tint" in args}
+    ext = os.path.splitext(src)[1].lower() or ".png"
+    for f in os.listdir(DATA):
+        if f.startswith("source."):
+            os.remove(os.path.join(DATA, f))
+    state["source"] = os.path.join(DATA, "source" + ext)
+    shutil.copyfile(src, state["source"])
+    with open(STATE, "w") as f:
+        json.dump(state, f)
+    render(state)
+    subprocess.run([os.path.expanduser("~/dotfiles/bin/apply-theme"), "--fastfetch-only"],
+                   stdout=subprocess.DEVNULL)
+    show()
+    if "--stats" in args and STATS:
+        print("stats:", "   ".join(f"{k} {v}" for k, v in STATS.items()))
+    extra = f", detail {state['detail']}" if mode == "outline" else ", tinted" if state["tint"] else ""
+    print(f"logo set ({mode}, {state['width']} wide{extra}). fastfetch will use it.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+[Unit]
+Description=Cinder VNC knock page (TOTP opens the gate, bin/vnc)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/dotfiles/bin/vnc knock
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

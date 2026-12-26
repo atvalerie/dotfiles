@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for Spotify updates (spotify-launcher replaces the app, which drops Spicetify)
+
+[Path]
+PathChanged=%h/.local/share/spotify-launcher/install/usr/share/spotify/Apps
+
+[Install]
+WantedBy=default.target

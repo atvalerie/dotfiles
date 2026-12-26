@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Static cuts of the variable Fredoka (Regular, Medium, SemiBold, Bold) as the family
+"Fredoka Static", into ~/.local/share/fonts/fredoka-static. For apps whose text engine
+ignores a variable font's weight axis and draws every weight as Fredoka's default
+(Light), like Discord Phoenix.
+
+Also "Fredoka UI", the Qt and KDE apps' font: the same cuts, but its Bold is drawn at
+Medium, since Fredoka's real Bold is too heavy for labels and headings."""
+import glob, os, sys
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+
+found = sorted(glob.glob("/usr/local/share/fonts/cinder/Fredoka*wght*.ttf")
+               + glob.glob(os.path.expanduser("~/.local/share/fonts/fredoka/Fredoka*wght*.ttf")))
+if not found:
+    sys.exit("fredoka-static: no variable Fredoka found")
+out = os.path.expanduser("~/.local/share/fonts/fredoka-static")
+os.makedirs(out, exist_ok=True)
+CUTS = [("Fredoka Static", "FredokaStatic", {400: 400, 500: 500, 600: 600, 700: 700}),
+        ("Fredoka UI", "FredokaUI", {400: 400, 500: 500, 600: 600, 700: 500})]
+for fam, psfam, drawn in CUTS:
+    for weight, style in {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}.items():
+        font = instantiateVariableFont(TTFont(found[0]), {"wght": drawn[weight], "wdth": 100}, updateFontNames=False)
+        names = font["name"]
+        for rec in list(names.names):
+            if rec.nameID in (1, 2, 3, 4, 6, 16, 17, 21, 22, 25):
+                names.removeNames(nameID=rec.nameID)
+        ps = f"{psfam}-{style}"
+        ribbi = style in ("Regular", "Bold")
+        for nid, val in {1: fam if ribbi else f"{fam} {style}", 2: style if ribbi else "Regular",
+                         3: ps, 4: f"{fam} {style}", 6: ps, 16: fam, 17: style}.items():
+            names.setName(val, nid, 3, 1, 0x409)
+            names.setName(val, nid, 1, 0, 0)
+        font["OS/2"].usWeightClass = weight
+        font["OS/2"].fsSelection = (font["OS/2"].fsSelection & ~0b1100001) | (0b100000 if weight == 700 else 0b1000000)
+        font["head"].macStyle = 1 if weight == 700 else 0
+        font.save(os.path.join(out, ps + ".ttf"))

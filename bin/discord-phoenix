@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Start Discord Phoenix (the Rust client Discord installs under ~/.config/discord)
+# with our own build of Sunbird preloaded. bin/sunbird-build makes the loader.
+# The loader takes itself out of LD_PRELOAD once inside the client, so Phoenix's
+# helper processes never load it.
+set -euo pipefail
+LOADER=$HOME/.local/share/cinder/sunbird/libphoenix.so
+
+phoenix=$(ls -d "$HOME"/.config/discord/phoenix-*/bin/discord-phoenix 2>/dev/null | sort -V | tail -1)
+[[ -n $phoenix ]] || { echo "discord-phoenix: no Phoenix under ~/.config/discord" >&2; exit 1; }
+
+if [[ -f $LOADER && ${CINDER_NO_SUNBIRD:-} != 1 ]]; then
+    # The Phoenix that Discord's own installer sets up keeps its data in
+    # ~/.config/discord/phoenix, not where Sunbird looks by default.
+    export PHOENIX_HOME=$HOME/.config/discord/phoenix/sunbird
+    export LD_PRELOAD=$LOADER${LD_PRELOAD:+:$LD_PRELOAD}
+fi
+exec "$phoenix" "$@"

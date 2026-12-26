@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Screenshot with a seamless background across monitors.
+#   screenshot          select a region (or a window)
+#   screenshot screen   the monitor under the cursor
+#   screenshot all      every monitor
+# The shader background is laid out physically (seamless on the real desk),
+# which shows a seam in pixel space; for the capture itself it switches to a
+# pixel layout for about a tenth of a second.
+set -uo pipefail
+mode=${1:-region}
+
+# The Quickshell capture overlay (quickshell/capture) does all of this when it's
+# running: frozen screen, window picking, magnifier, saved + thumbnail in the corner.
+# The rest of this script is the fallback without it.
+case $mode in region) qmode=shot ;; screen) qmode=screen ;; all) qmode=all ;; *) qmode="" ;; esac
+[[ -n $qmode ]] && qs ipc call capture start "$qmode" >/dev/null 2>&1 && exit 0
+
+geom=""
+case $mode in
+    region) # keep open popups (calendar, ...) open while selecting
+            qs ipc call popups hold true >/dev/null 2>&1
+            trap 'qs ipc call popups hold false >/dev/null 2>&1' EXIT
+            geom=$(slurp) || exit 0 ;;          # cancelled
+    screen) out=$(hyprctl monitors -j | python3 -c 'import json,sys
+print(next(m["name"] for m in json.load(sys.stdin) if m["focused"]))') ;;
+    all)    ;;
+    *)      echo "usage: screenshot [region|screen|all]" >&2; exit 2 ;;
+esac
+
+qs ipc call background pixelLayout true >/dev/null 2>&1 && sleep 0.12
+tmp=$(mktemp --suffix=.png)
+case $mode in
+    region) grim -g "$geom" "$tmp" ;;
+    screen) grim -o "$out" "$tmp" ;;
+    all)    grim "$tmp" ;;
+esac
+qs ipc call background pixelLayout false >/dev/null 2>&1
+qs ipc call popups hold false >/dev/null 2>&1
+
+swappy -f "$tmp"
+rm -f "$tmp"

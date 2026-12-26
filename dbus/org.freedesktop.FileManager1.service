@@ -1,0 +1,5 @@
+# "Show in folder" from any app goes to Dolphin, not Nautilus (whose package
+# claims this name system-wide). Linked to ~/.local/share/dbus-1/services by bin/cinder-install.
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/usr/bin/dolphin --daemon

@@ -1,0 +1,124 @@
+/* YouTube: its dark theme's colours pointed at the Cinder scheme (cinder.css). Only
+   html[dark] is touched, so YouTube's light theme (if picked) stays as it is. The
+   :root and the doubled [dark] outrank YouTube's own html[color-version][dark] rules. Greys map by lightness, blue
+   becomes the accent; brand red, the coloured add-ons and the video's black stay. The
+   original value is noted after each. */
+html:root[dark][dark], html:root[dark] [dark][dark] {
+  --yt-deprecated-black-1: var(--cinder-overlay); /* #282828 */
+  --yt-deprecated-black-2: var(--cinder-surface); /* #1f1f1f */
+  --yt-deprecated-black-3: var(--cinder-bg); /* #161616 */
+  --yt-deprecated-black-4: var(--cinder-bg); /* #0d0d0d */
+  --yt-deprecated-dark-blue-alpha-30: color-mix(in srgb, var(--cinder-accent) 30%, transparent); /* rgba(6,95,212,0.3) */
+  --yt-deprecated-dark-blue: var(--cinder-accent); /* #065fd4 */
+  --yt-deprecated-general-background-a: var(--cinder-bg); /* #0f0f0f */
+  --yt-deprecated-general-background-b: var(--cinder-bg); /* #0f0f0f */
+  --yt-deprecated-general-background-c: var(--cinder-bg); /* #0f0f0f */
+  --yt-deprecated-grey-1: var(--cinder-text); /* #ccc */
+  --yt-deprecated-grey-2: var(--cinder-textDim); /* #aaa */
+  --yt-deprecated-grey-3: var(--cinder-textDim); /* #909090 */
+  --yt-deprecated-grey-4: var(--cinder-textMute); /* #717171 */
+  --yt-deprecated-grey-5: var(--cinder-textMute); /* #606060 */
+  --yt-deprecated-light-blue-alpha-30: color-mix(in srgb, var(--cinder-accent) 30%, transparent); /* rgba(62,166,255,0.3) */
+  --yt-deprecated-light-blue: var(--cinder-accent); /* #3ea6ff */
+  --yt-deprecated-paper-tab-ink: color-mix(in srgb, var(--cinder-text) 30%, transparent); /* rgba(255,255,255,0.3) */
+  --yt-deprecated-white-1-alpha-10: color-mix(in srgb, var(--cinder-text) 10%, transparent); /* rgba(255,255,255,0.1) */
+  --yt-deprecated-white-1-alpha-20: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-deprecated-white-1-alpha-25: color-mix(in srgb, var(--cinder-text) 25%, transparent); /* rgba(255,255,255,0.25) */
+  --yt-deprecated-white-1-alpha-30: color-mix(in srgb, var(--cinder-text) 30%, transparent); /* rgba(255,255,255,0.3) */
+  --yt-deprecated-white-1-alpha-70: color-mix(in srgb, var(--cinder-text) 70%, transparent); /* rgba(255,255,255,0.7) */
+  --yt-deprecated-white-1-alpha-95: color-mix(in srgb, var(--cinder-text) 95%, transparent); /* rgba(255,255,255,0.95) */
+  --yt-deprecated-white-1-alpha-98: color-mix(in srgb, var(--cinder-text) 98%, transparent); /* rgba(255,255,255,0.98) */
+  --yt-deprecated-white-1: var(--cinder-text); /* #fff */
+  --yt-deprecated-white-2: var(--cinder-text); /* #f9f9f9 */
+  --yt-deprecated-white-3: var(--cinder-text); /* #f1f1f1 */
+  --yt-deprecated-white-4: var(--cinder-text); /* #e9e9e9 */
+  --yt-sys-color-baseline--additive-background: color-mix(in srgb, var(--cinder-text) 10%, transparent); /* rgba(255,255,255,0.1) */
+  --yt-sys-color-baseline--base-background: var(--cinder-bg); /* #0f0f0f */
+  --yt-sys-color-baseline--blue-3: var(--cinder-accent); /* #3b3fff */
+  --yt-sys-color-baseline--blue-4: var(--cinder-accent); /* #575bfe */
+  --yt-sys-color-baseline--blue-5: var(--cinder-accent); /* #8689fc */
+  --yt-sys-color-baseline--blue-6: var(--cinder-accent); /* #a4a6ff */
+  --yt-sys-color-baseline--button-chip-background-hover: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-sys-color-baseline--call-to-action-hover: var(--cinder-accent2); /* #65b8ff */
+  --yt-sys-color-baseline--call-to-action-inverse: var(--cinder-accent); /* #065fd4 */
+  --yt-sys-color-baseline--call-to-action: var(--cinder-accent); /* #3ea6ff */
+  --yt-sys-color-baseline--filled-hover-light: var(--cinder-text); /* #f1f1f1 */
+  --yt-sys-color-baseline--filled-state-layer: var(--cinder-text); /* #ccc */
+  --yt-sys-color-baseline--filled-touch-light: var(--cinder-text); /* #f9f9f9 */
+  --yt-sys-color-baseline--inverted-background-hover: var(--cinder-text); /* #d9d9d9 */
+  --yt-sys-color-baseline--inverted-background: var(--cinder-text); /* #f1f1f1 */
+  --yt-sys-color-baseline--menu-background: var(--cinder-overlay); /* #282828 */
+  --yt-sys-color-baseline--mono-filled-hover-inverse: var(--cinder-overlay); /* #272727 */
+  --yt-sys-color-baseline--mono-filled-hover: var(--cinder-text); /* #d9d9d9 */
+  --yt-sys-color-baseline--mono-tonal-hover: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-sys-color-baseline--outline-inverse-opaque: var(--cinder-text); /* #e5e5e5 */
+  --yt-sys-color-baseline--outline-opaque: var(--cinder-bar); /* #3f3f3f */
+  --yt-sys-color-baseline--outline-rim-inverse: color-mix(in srgb, var(--cinder-text) 30%, transparent); /* rgba(255,255,255,0.3) */
+  --yt-sys-color-baseline--outline-rim: color-mix(in srgb, var(--cinder-text) 15%, transparent); /* rgba(255,255,255,0.15) */
+  --yt-sys-color-baseline--outline: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-sys-color-baseline--raised-background: var(--cinder-surface); /* #212121 */
+  --yt-sys-color-baseline--solid-background-inverse: var(--cinder-bg); /* #0f0f0f */
+  --yt-sys-color-baseline--solid-background: var(--cinder-text); /* #e6e6e6 */
+  --yt-sys-color-baseline--solid-rim-inverse: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-sys-color-baseline--solid-rim: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-sys-color-baseline--solid-wash-inverse: color-mix(in srgb, var(--cinder-text) 15%, transparent); /* rgba(255,255,255,0.15) */
+  --yt-sys-color-baseline--solid-wash: color-mix(in srgb, var(--cinder-text) 30%, transparent); /* rgba(255,255,255,0.3) */
+  --yt-sys-color-baseline--state-mono-standard-pressed: color-mix(in srgb, var(--cinder-text) 10%, transparent); /* rgba(255,255,255,0.1) */
+  --yt-sys-color-baseline--surface-container: var(--cinder-surface); /* #181818 */
+  --yt-sys-color-baseline--text-disabled-inverse: var(--cinder-textDim); /* #909090 */
+  --yt-sys-color-baseline--text-disabled: var(--cinder-textMute); /* #717171 */
+  --yt-sys-color-baseline--text-primary-inverse: var(--cinder-bg); /* #0f0f0f */
+  --yt-sys-color-baseline--text-primary: var(--cinder-text); /* #f1f1f1 */
+  --yt-sys-color-baseline--text-secondary-inverse: var(--cinder-textMute); /* #606060 */
+  --yt-sys-color-baseline--text-secondary: var(--cinder-textDim); /* #aaa */
+  --yt-sys-color-baseline--tonal-background: color-mix(in srgb, var(--cinder-text) 10%, transparent); /* rgba(255,255,255,0.1) */
+  --yt-sys-color-baseline--tonal-hover-light: color-mix(in srgb, var(--cinder-text) 15%, transparent); /* rgba(242,242,245,0.15) */
+  --yt-sys-color-baseline--tonal-rim: color-mix(in srgb, var(--cinder-text) 10%, transparent); /* rgba(255,255,255,0.1) */
+  --yt-sys-color-baseline--tonal-state-layer: color-mix(in srgb, var(--cinder-text) 10%, transparent); /* rgba(248,248,250,0.1) */
+  --yt-sys-color-baseline--tonal-touch-light: color-mix(in srgb, var(--cinder-text) 25%, transparent); /* rgba(242,242,245,0.25) */
+  --yt-sys-color-baseline--tonal-wash-inverse: color-mix(in srgb, var(--cinder-text) 20%, transparent); /* rgba(255,255,255,0.2) */
+  --yt-sys-color-baseline--tonal-wash: color-mix(in srgb, var(--cinder-text) 5%, transparent); /* rgba(255,255,255,0.05) */
+  --yt-sys-color-baseline--touch-response-inverse: var(--cinder-bg); /* #000 */
+  --yt-sys-color-baseline--touch-response: var(--cinder-text); /* #fff */
+  --yt-sys-color-baseline--wordmark-text: var(--cinder-text); /* #fff */
+
+  /* older names, still used here and there */
+  --yt-spec-base-background: var(--cinder-bg);
+  --yt-spec-raised-background: var(--cinder-surface);
+  --yt-spec-menu-background: var(--cinder-surface);
+  --yt-spec-inverted-background: var(--cinder-text);
+  --yt-spec-additive-background: color-mix(in srgb, var(--cinder-text) 8%, transparent);
+  --yt-spec-badge-chip-background: color-mix(in srgb, var(--cinder-text) 10%, transparent);
+  --yt-spec-button-chip-background-hover: color-mix(in srgb, var(--cinder-text) 18%, transparent);
+  --yt-spec-10-percent-layer: color-mix(in srgb, var(--cinder-text) 10%, transparent);
+  --yt-spec-outline: color-mix(in srgb, var(--cinder-text) 16%, transparent);
+  --yt-spec-touch-response: var(--cinder-text);
+  --yt-spec-general-background-a: var(--cinder-bg);
+  --yt-spec-general-background-b: var(--cinder-bg);
+  --yt-spec-general-background-c: var(--cinder-surface);
+  --yt-spec-brand-background-solid: var(--cinder-bg);
+  --yt-spec-brand-background-primary: color-mix(in srgb, var(--cinder-bg) 80%, transparent);
+  --yt-spec-brand-background-secondary: color-mix(in srgb, var(--cinder-bg) 90%, transparent);
+  --yt-spec-snackbar-background: var(--cinder-surface);
+  --yt-spec-text-primary: var(--cinder-text);
+  --yt-spec-text-secondary: var(--cinder-textDim);
+  --yt-spec-text-disabled: var(--cinder-textMute);
+  --yt-spec-text-primary-inverse: var(--cinder-bg);
+  --yt-spec-icon-active-other: var(--cinder-text);
+  --yt-spec-icon-inactive: var(--cinder-textDim);
+  --yt-spec-icon-disabled: var(--cinder-textMute);
+  --yt-spec-call-to-action: var(--cinder-accent);
+  --yt-spec-call-to-action-inverse: var(--cinder-accent);
+  --yt-spec-themed-blue: var(--cinder-accent);
+  --yt-spec-suggested-action: color-mix(in srgb, var(--cinder-accent) 18%, transparent);
+  --yt-spec-mono-filled-hover: var(--cinder-accent2);
+  --yt-spec-wordmark-text: var(--cinder-text);
+  --yt-spec-static-overlay-background-brand: var(--cinder-accent);
+  --yt-spec-selected-nav-text: var(--cinder-text);
+  --yt-spec-shadow: #0008;
+}
+html:root[dark][dark] { background-color: var(--cinder-bg) !important; scrollbar-color: var(--cinder-overlay) transparent; }
+html[dark] ::selection { background: var(--cinder-barBorder); }
+/* the top bar's own background fades in only once YouTube's scroll watcher says so,
+   which leaves it see-through over the page; keep it solid */
+html[dark] ytd-masthead #background.ytd-masthead { opacity: 1 !important; background: var(--cinder-bg) !important; }

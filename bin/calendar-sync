@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Sync iCloud calendars (vdirsyncer) and export the next weeks of events for the
+# shell: ~/.cache/calendar.json = { updated, events: [ {start, end, allDay, title,
+# location, calendar, color, uid} ] } (times "YYYY-MM-DDTHH:MM", dates for all-day).
+#   calendar-sync            sync with iCloud, then export
+#   calendar-sync --local    export only (after adding events locally)
+set -uo pipefail
+[[ ${1:-} == --local ]] || vdirsyncer sync >/dev/null 2>&1 || echo "vdirsyncer sync failed" >&2
+exec python3 -I - <<'PY'
+import datetime as dt, json, os, subprocess
+fields = ["uid", "title", "location", "calendar", "calendar-color", "all-day", "cancelled",
+          "start-long-full", "end-long-full"]
+cmd = ["khal", "list", "--day-format", "", "--once",
+       *[a for f in fields for a in ("--json", f)],
+       (dt.date.today() - dt.timedelta(days=31)).isoformat(), "90d"]
+out = subprocess.run(cmd, capture_output=True, text=True).stdout
+dec, i, events, seen = json.JSONDecoder(), 0, [], set()
+while i < len(out):                       # one JSON list per day, back to back
+    while i < len(out) and out[i] in " \n\r\t": i += 1
+    if i >= len(out): break
+    part, i = dec.raw_decode(out, i)
+    for e in part:
+        key = (e["uid"], e["start-long-full"])
+        if key in seen or e.get("cancelled"): continue
+        seen.add(key)
+        allday = e.get("all-day") in (True, "True", "true")
+        end = e["end-long-full"]          # all-day: the last day, inclusive
+        events.append({"start": e["start-long-full"], "end": end, "allDay": allday,
+                       "title": e["title"], "location": e.get("location") or "",
+                       "calendar": e.get("calendar") or "", "color": e.get("calendar-color") or "",
+                       "uid": e["uid"]})
+events.sort(key=lambda e: e["start"])
+p = os.path.expanduser("~/.cache/calendar.json")
+with open(p + ".tmp", "w") as f:
+    json.dump({"updated": dt.datetime.now().isoformat(timespec="seconds"), "events": events}, f, ensure_ascii=False, indent=1)
+os.replace(p + ".tmp", p)
+print(f"calendar: {len(events)} events")
+PY

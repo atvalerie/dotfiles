@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Mark windows that belong to another Linux user than this session's.
+
+Hyprland can't match a window rule on the owner, so this watches the window events,
+reads each window's owner from /proc/PID, and tags foreign ones. Hyprland tags:
+`foreign-user` and `user-NAME`. The border rule is in hypr/modules/foreign.lua.
+The bar reads $XDG_RUNTIME_DIR/cinder-foreign/state.json ({"0xADDRESS": "NAME"}).
+
+Runs for the whole session (hypr/modules/autostart.lua), one instance only.
+Test hook: CINDER_FAKE_FOREIGN="PID,PID" treats those pids as owned by user "test".
+"""
+import fcntl
+import json
+import os
+import pwd
+import socket
+import subprocess
+import sys
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+OUT = RUN + "/cinder-foreign"
+ME = os.getuid()
+FAKE = {int(p) for p in os.environ.get("CINDER_FAKE_FOREIGN", "").split(",") if p.strip()}
+
+
+def owner(pid):
+    """The owning user's name if it isn't the session user, else None."""
+    if pid in FAKE:
+        return "test"
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        uid = os.stat(f"/proc/{pid}").st_uid
+    except OSError:
+        return None                      # process already gone
+    if uid == ME:
+        return None
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid{uid}"
+
+
+def hyprctl(*args):
+    return subprocess.run(["hyprctl", *args], capture_output=True, text=True).stdout
+
+
+def tag(what, address):
+    hyprctl("dispatch", f'hl.dsp.window.tag({{ tag = "{what}", window = "address:{address}" }})')
+
+
+def scan(state):
+    """Tag foreign windows, untag ones that no longer are, rewrite the state file."""
+    try:
+        clients = json.loads(hyprctl("clients", "-j"))
+    except ValueError:
+        return state
+    now = {}
+    for c in clients:
+        who = owner(c.get("pid"))
+        if who:
+            now[c["address"]] = who
+        had = [t for t in c.get("tags", []) if t == "foreign-user" or t.startswith("user-")]
+        want = ["foreign-user", "user-" + who] if who else []
+        for t in want:
+            if t not in had:
+                tag("+" + t, c["address"])
+        for t in had:
+            if t not in want:
+                tag("-" + t, c["address"])
+    if now != state:
+        os.makedirs(OUT, exist_ok=True)
+        tmp = OUT + "/state.json.tmp"
+        with open(tmp, "w") as f:
+            json.dump(now, f)
+        os.replace(tmp, OUT + "/state.json")
+    return now
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    lock = open(OUT + "/lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(0)                      # already running
+    sig = os.environ["HYPRLAND_INSTANCE_SIGNATURE"]
+    sock = socket.socket(socket.AF_UNIX)
+    sock.connect(f"{RUN}/hypr/{sig}/.socket2.sock")
+    state = scan(None)
+    buf = b""
+    while True:
+        data = sock.recv(65536)
+        if not data:
+            return                       # compositor gone
+        buf += data
+        *lines, buf = buf.split(b"\n")
+        names = {l.split(b">>", 1)[0] for l in lines}
+        if names & {b"openwindow", b"closewindow", b"configreloaded"}:
+            state = scan(state)
+
+
+main()

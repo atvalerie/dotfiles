@@ -1,0 +1,92 @@
+{
+  "name": "Cinder",
+  "description": "Deep brown built on #4e2714, Clay's lighter bars, orange accent.",
+  "dark": true,
+  "colors": {
+    "bg": "#1a110c",
+    "surface": "#2a1a12",
+    "overlay": "#3a2419",
+    "bar": "#4e2f20",
+    "barBorder": "#74472f",
+    "titleActive": "#603a28",
+    "titleInactive": "#3a2419",
+    "titleBar": "#3a2216",
+    "titleText": "#f5e6d8",
+    "titleTextDim": "#8a6a56",
+    "border": "#4e2714",
+    "borderActive": "#f0883e",
+    "text": "#f5e6d8",
+    "textDim": "#bfa18b",
+    "textMute": "#7d6150",
+    "accent": "#f0883e",
+    "accentDim": "#5a3423",
+    "accent2": "#ffc58a",
+    "onAccent": "#1a110c",
+    "success": "#a9c47a",
+    "warn": "#f2c45a",
+    "error": "#f0624f",
+    "info": "#8fbcc9"
+  },
+  "glass": {
+    "bar": 0.86,
+    "window": 0.8,
+    "popup": 0.72,
+    "title": 0.92
+  },
+  "sky": {
+    "top": "#4e2714",
+    "bottom": "#120b08",
+    "glow1": "#f0883e",
+    "glow2": "#8a3b1c"
+  },
+  "skyKeys": [
+    {
+      "elev": -18,
+      "name": "night",
+      "c0": "#0b0806",
+      "c1": "#150e0a",
+      "c2": "#2a1710",
+      "c3": "#4e2714"
+    },
+    {
+      "elev": -10,
+      "name": "pre-dawn",
+      "c0": "#0e0a0c",
+      "c1": "#1e1319",
+      "c2": "#3d2229",
+      "c3": "#6b3a38"
+    },
+    {
+      "elev": -4,
+      "name": "twilight",
+      "c0": "#140d0e",
+      "c1": "#2e1a1b",
+      "c2": "#6a3328",
+      "c3": "#b0583a"
+    },
+    {
+      "elev": 0,
+      "name": "sunset",
+      "c0": "#180d09",
+      "c1": "#3f1f12",
+      "c2": "#b84a1c",
+      "c3": "#f0883e"
+    },
+    {
+      "elev": 6,
+      "name": "golden",
+      "c0": "#1c110b",
+      "c1": "#4a2a19",
+      "c2": "#cf6d2c",
+      "c3": "#ffb36b"
+    },
+    {
+      "elev": 20,
+      "name": "day",
+      "c0": "#22160f",
+      "c1": "#4e2f20",
+      "c2": "#8f5636",
+      "c3": "#d9a06b"
+    }
+  ]
+}

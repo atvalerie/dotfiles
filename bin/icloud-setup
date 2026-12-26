@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# One-time iCloud calendar setup.
+#  1. Make an app-specific password: account.apple.com -> Sign-In and Security ->
+#     App-Specific Passwords (your normal Apple ID password won't work).
+#  2. Run this. It stores your Apple ID email and that password in
+#     ~/.local/share/icloud (readable only by you, never in the repo), finds your
+#     calendars, syncs, and starts the timer. Delete that folder to log out.
+set -euo pipefail
+command -v vdirsyncer >/dev/null && command -v khal >/dev/null || { echo "Install first: sudo pacman -S vdirsyncer khal" >&2; exit 1; }
+D="$HOME/dotfiles"
+mkdir -p "$HOME/.config/vdirsyncer" "$HOME/.config/khal"
+ln -sfn "$D/vdirsyncer/config" "$HOME/.config/vdirsyncer/config"
+ln -sfn "$D/khal/config" "$HOME/.config/khal/config"
+
+# the login lives in a file only you can read, outside the repo
+C="$HOME/.local/share/icloud"
+mkdir -p "$C"; chmod 700 "$C"
+umask 077
+if [[ ! -s $C/user ]]; then
+    read -rp "Apple ID email: " user
+    printf '%s' "$user" > "$C/user"
+fi
+if [[ ! -s $C/password ]]; then
+    read -rsp "App-specific password (hidden): " pass; echo
+    printf '%s' "$pass" > "$C/password"
+fi
+vdirsyncer discover icloud < <(yes)       # answers "create local calendar?"
+vdirsyncer metasync
+"$D/bin/calendar-sync"
+systemctl --user daemon-reload
+systemctl --user enable --now calendar-sync.timer
+echo "Done. Calendars: $(ls "$HOME/.local/share/calendars/icloud" | wc -l)"

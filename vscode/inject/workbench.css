@@ -1,0 +1,58 @@
+/* Cinder's Code - OSS look, loaded into every window by bin/code-build's patched
+   workbench.html, after Code's own styles. Colours come from the Cinder colour theme
+   (vscode/theme) and scheme.css; this file is the shape: glass, square, Fredoka. */
+
+/* Glass: the window is see-through (patched in out/main.js) and Hyprland blurs the
+   sky behind it; the theme gives each part one coat of its surface at the scheme's
+   window glass, so only the page under the parts has to let it through. */
+html, body, .monaco-workbench { background-color: transparent !important; }
+
+/* floating things stay nearly solid (the theme) and frost what's under them */
+.monaco-workbench .monaco-menu-container, .monaco-workbench .quick-input-widget,
+.monaco-workbench .suggest-widget, .monaco-workbench .monaco-hover,
+.monaco-workbench .notification-toast, .monaco-workbench .notifications-center,
+.monaco-workbench .editor-widget, .monaco-workbench .context-view .monaco-list,
+.monaco-workbench .monaco-dialog-box, .monaco-workbench .debug-toolbar,
+.monaco-workbench .monaco-editor .peekview-widget {
+  backdrop-filter: blur(18px);
+}
+
+/* square, like the rest of the desktop */
+.monaco-workbench *, .monaco-workbench *::before, .monaco-workbench *::after,
+.monaco-workbench, .monaco-editor * {
+  border-radius: 0 !important;
+}
+
+/* Fredoka for the interface; the editor, terminal and other code keep the mono font
+   from settings, which Code sets on those elements itself */
+body, .monaco-workbench, .monaco-workbench .monaco-hover,
+.monaco-workbench .quick-input-widget, .monaco-workbench .monaco-menu,
+.monaco-workbench .notifications-toasts, .monaco-workbench .monaco-dialog-box {
+  font-family: var(--cinder-font-ui) !important;
+}
+.monaco-workbench .monaco-hover code, .monaco-workbench .rendered-markdown code,
+.monaco-workbench .monaco-keybinding-key {
+  font-family: var(--cinder-font-mono) !important;
+}
+.monaco-workbench .part.statusbar, .monaco-workbench .tabs-container .tab .label-name {
+  font-weight: 500;
+}
+
+/* calmer chrome: no shadows under scrolled areas, the active tab's top line only */
+.monaco-workbench .monaco-scrollable-element > .shadow.top,
+.monaco-workbench .monaco-scrollable-element > .shadow.left { box-shadow: none !important; }
+.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.active {
+  box-shadow: none;
+}
+
+/* the active editor line: the accent in the gutter, not a box around the line */
+.monaco-editor .margin-view-overlays .current-line-margin { border: 0 !important; }
+.monaco-editor .margin-view-overlays .current-line-margin::after {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--cinder-accent);
+}
+
+/* the selected item in lists and pickers: an accent edge, like the desktop's popups */
+.monaco-workbench .monaco-list:focus .monaco-list-row.focused.selected,
+.monaco-workbench .quick-input-list .monaco-list-row.focused {
+  box-shadow: inset 2px 0 0 var(--cinder-accent);
+}

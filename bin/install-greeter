@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Cinder login screen: greetd + a small Hyprland running the Quickshell greeter
+# (quickshell/greeter.qml), with the lock screen's look. Needs root; run it from
+# your own account and it asks for sudo:
+#   bin/install-greeter            install or update (rerun after theme changes)
+#   bin/install-greeter --undo     back to Ly
+# The greeter runs as the `greeter` user, which can't read your home folder, so
+# the shell, theme, monitor layout and fonts are copied to /usr/local/share/cinder.
+# It takes over from Ly on tty2 at the next boot; tty1 keeps its text login as a
+# way back in if anything goes wrong.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || exec sudo "$0" "$@"
+user=${SUDO_USER:-}
+[[ -n $user && $user != root ]] || { echo "run it from your own account (it uses sudo itself)"; exit 1; }
+uhome=$(getent passwd "$user" | cut -d: -f6)
+src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+dst=/usr/local/share/cinder
+
+if [[ ${1:-} == --undo ]]; then
+    systemctl disable greetd.service
+    systemctl enable ly@tty2.service
+    echo "Ly is back on tty2 from the next boot. (greetd and $dst are left in place.)"
+    exit 0
+fi
+
+pacman -Q greetd >/dev/null 2>&1 || pacman -S --needed --noconfirm greetd
+
+# the shell, theme, monitor layout and the greeter's Hyprland config
+install -d "$dst"
+rsync -a --delete --chown=root:root "$src/quickshell/" "$dst/quickshell/"
+rsync -a --delete --chown=root:root "$src/theme/" "$dst/theme/"
+install -Dm644 "$src/hypr/modules/monitors.lua" "$dst/hypr/modules/monitors.lua"
+install -Dm644 "$src/greeter/hyprland.lua" "$dst/greeter/hyprland.lua"
+# your location for the login screen's sky: only "location" from config/local.json,
+# none of its other (private) values
+mkdir -p "$dst/config"
+python3 -I -c '
+import json, sys
+try: loc = json.load(open(sys.argv[1])).get("location")
+except (OSError, ValueError): loc = None
+json.dump({"location": loc} if loc else {}, open(sys.argv[2], "w"))' "$src/config/local.json" "$dst/config/local.json"
+chmod -R a+rX "$dst"
+
+# fonts the greeter needs: Fredoka, and Rubik for Cyrillic names
+install -d /usr/local/share/fonts/cinder
+install -m644 "$src"/fonts/fredoka/*.ttf /usr/local/share/fonts/cinder/
+[[ -s $uhome/.local/share/fonts/cinder-fallback/Rubik.ttf ]] &&
+    install -m644 "$uhome/.local/share/fonts/cinder-fallback/Rubik.ttf" /usr/local/share/fonts/cinder/
+fc-cache -s >/dev/null
+
+# a writable home for the greeter (its own is /): Quickshell's and Hyprland's caches
+install -d -o greeter -g greeter -m 700 /var/lib/cinder-greeter
+
+# greetd: keep any old config next to it
+cfg=/etc/greetd/config.toml
+[[ -f $cfg && ! -f $cfg.before-cinder ]] && cp "$cfg" "$cfg.before-cinder"
+cat > "$cfg" <<TOML
+# written by ~/dotfiles/bin/install-greeter
+[terminal]
+vt = 2
+
+[default_session]
+command = "env HOME=/var/lib/cinder-greeter CINDER_GREETER_USER=$user Hyprland --config $dst/greeter/hyprland.lua"
+user = "greeter"
+TOML
+
+systemctl disable ly@tty2.service 2>/dev/null || true
+systemctl enable greetd.service
+echo "Installed. The Cinder login screen takes over from Ly at the next boot."
+echo "If it misbehaves: Ctrl+Alt+F1 for a text login, then: ~/dotfiles/bin/install-greeter --undo"

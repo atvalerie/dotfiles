@@ -1,0 +1,7 @@
+{
+  "sounds": {
+    "apps": { "Calendar": "chime", "School": "chime", "Pyszne": "chime" },
+    "critical": "alert",
+    "volume": 0.8
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Cinder sites",
+  "description": "Hand-tuned Cinder styling for some sites, on top of their own dark modes. cinder.css (the scheme as CSS variables) is written by bin/apply-theme; Dark Reader is switched off for these sites.",
+  "version": "1.0",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://github.com/*",
+        "https://gist.github.com/*"
+      ],
+      "css": [
+        "cinder.css",
+        "github.css"
+      ],
+      "run_at": "document_start",
+      "js": [
+        "remap.js"
+      ]
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "css": [
+        "cinder.css",
+        "youtube.css"
+      ],
+      "run_at": "document_start",
+      "js": [
+        "remap.js"
+      ]
+    },
+    {
+      "matches": [
+        "https://composer.betterlyrics.org/*"
+      ],
+      "css": [
+        "cinder.css",
+        "composer.css"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

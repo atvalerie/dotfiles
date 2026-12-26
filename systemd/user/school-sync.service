@@ -1,0 +1,7 @@
+[Unit]
+Description=Sync school data from Vulcan
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/bin/school-sync

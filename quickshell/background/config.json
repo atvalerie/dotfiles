@@ -1,0 +1,19 @@
+{
+  "mainMonitor": "",
+  "location": {
+    "lat": 51.48,
+    "lon": 0.0
+  },
+  "fps": 30,
+  "renderScale": 0.5,
+  "waveScaleMm": 320,
+  "nightLight": {
+    "enabled": true,
+    "day": 6500,
+    "sunset": 5800,
+    "night": 5000,
+    "dayElev": 8,
+    "nightElev": -8,
+    "warmUi": true
+  }
+}

@@ -1,0 +1,6 @@
+[Unit]
+Description=Patch a newly updated Discord with Vencord + Cinder
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/bin/discord-build --reinject

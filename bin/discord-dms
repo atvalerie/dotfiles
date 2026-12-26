@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Unread DMs and pending friend requests of Discord Phoenix, as one JSON line, for the bar.
+
+Read from Phoenix's own cache (~/.config/discord/phoenix/store/<account>/cache.sqlite),
+read-only, from outside Discord. Inside Discord's process SQLite can't see the newest
+writes (see crates/runtime/src/store.rs in Sunbird), so the in-process bridge leaves DMs
+to this. Prints {"dms": [...], "friendRequests": n} in the bridge's v1 shapes, newest
+first, or nothing if there is no cache.
+"""
+import json
+import os
+import sqlite3
+import sys
+
+FILES = os.path.expanduser("~/.config/discord/phoenix")
+DM, GROUP = 1, 3
+INCOMING = 3
+
+
+def database():
+    store = os.path.join(FILES, "store")
+    try:
+        main = json.load(open(os.path.join(FILES, "device_prefs.json"))).get("desktop.main_account")
+    except (OSError, ValueError):
+        main = None
+    if main and main.isdigit() and os.path.isfile(os.path.join(store, main, "cache.sqlite")):
+        return os.path.join(store, main, "cache.sqlite")
+    found = [os.path.join(store, d, "cache.sqlite") for d in os.listdir(store)] if os.path.isdir(store) else []
+    found = [p for p in found if os.path.isfile(p)]
+    return max(found, key=os.path.getmtime) if found else None
+
+
+def name(user):
+    return (user or {}).get("global_name") or (user or {}).get("username") or ""
+
+
+def avatar(user_id, user):
+    h = (user or {}).get("avatar")
+    if h:
+        return f"https://cdn.discordapp.com/avatars/{user_id}/{h}.png?size=64"
+    return f"https://cdn.discordapp.com/embed/avatars/{(int(user_id) >> 22) % 6}.png"
+
+
+def main():
+    path = database()
+    if not path:
+        return
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+    users = {}
+
+    def user(uid):
+        uid = str(uid)
+        if uid not in users:
+            row = db.execute("SELECT v FROM users WHERE k = ?", (uid.rjust(20, "0"),)).fetchone()
+            users[uid] = json.loads(row[0]) if row else None
+        return users[uid]
+
+    dms = []
+    rows = db.execute(
+        "SELECT r.k, json_extract(r.v, '$.mention_count'), c.v FROM read_states r "
+        "JOIN channels c ON c.k = '00000000000000000000:' || r.k "
+        "WHERE json_extract(r.v, '$.mention_count') > 0")
+    for key, count, raw in rows:
+        ch = json.loads(raw)
+        if ch.get("type") not in (DM, GROUP):
+            continue
+        group = ch.get("type") == GROUP
+        ids = [str(i) for i in ch.get("recipient_ids") or [r.get("id") for r in ch.get("recipients") or []] if i]
+        people = [(i, user(i)) for i in ids]
+        last = db.execute("SELECT v FROM messages WHERE k > ? AND k < ? ORDER BY k DESC LIMIT 1",
+                          (key + ":", key + ";")).fetchone()
+        if last:
+            m = json.loads(last[0])
+            text = m.get("content") or ("attachment" if m.get("attachments") else "")
+            last = {"author": name(m.get("author")), "content": text[:140]}
+        dms.append({
+            "id": str(int(key)),
+            "group": group,
+            "name": ch.get("name") or ", ".join(name(u) for _, u in people),
+            "avatar": "" if group or not people else avatar(*people[0]),
+            "count": count,
+            "last": last,
+            "lastId": str(ch.get("last_message_id") or "0"),
+        })
+    dms.sort(key=lambda d: int(d["lastId"]), reverse=True)
+    requests = db.execute(
+        "SELECT count(*) FROM relationships WHERE json_extract(v, '$.type') = ?", (INCOMING,)).fetchone()[0]
+    print(json.dumps({"dms": dms, "friendRequests": requests}, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except sqlite3.Error as e:
+        print(f"discord-dms: {e}", file=sys.stderr)

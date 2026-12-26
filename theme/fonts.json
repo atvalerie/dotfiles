@@ -1,0 +1,7 @@
+{
+  "ui":   { "family": "Fredoka",                  "size": 11, "weight": 500 },
+  "mono": { "family": "GoogleSansCode Nerd Font", "size": 11, "weight": 400 },
+  "title":{ "family": "Fredoka",                  "size": 13, "weight": 500 },
+  "fallback": ["Rubik", "Rounded Mplus 1c", "Jua", "Noto Sans", "Noto Sans CJK SC"],
+  "emoji": ["Twemoji", "Noto Color Emoji"]
+}

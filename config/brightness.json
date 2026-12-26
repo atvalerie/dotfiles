@@ -1,0 +1,20 @@
+{
+  "reference": "Odyssey G5",
+  "curves": {
+    "24G2W1G3": [
+      [
+        14,
+        8
+      ],
+      [
+        55,
+        40
+      ]
+    ]
+  },
+  "unsafeModes": {
+    "Odyssey G5": [
+      5
+    ]
+  }
+}

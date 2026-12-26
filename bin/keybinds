@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Keybind cheat sheet.
+
+Hyprland binds come live from `hyprctl binds -j` (descriptions set in
+hypr/modules/binds.lua); shell/terminal keys come from keybinds.extra below.
+  keybinds         print the list
+  keybinds --menu  searchable fuzzel menu (SUPER+F1)
+"""
+import json, os, shutil, subprocess, sys
+
+MODS = [(64, "SUPER"), (4, "CTRL"), (8, "ALT"), (1, "SHIFT")]
+KEYNAMES = {
+    "Return": "Enter", "mouse_down": "Scroll down", "mouse_up": "Scroll up",
+    "mouse:272": "Left drag", "mouse:273": "Right drag", "Print": "PrtSc",
+    "left": "←", "right": "→", "up": "↑", "down": "↓",
+    "XF86AudioRaiseVolume": "Volume up key", "XF86AudioLowerVolume": "Volume down key",
+    "XF86AudioMute": "Mute key", "XF86AudioMicMute": "Mic mute key",
+    "XF86AudioNext": "Next key", "XF86AudioPrev": "Previous key",
+    "XF86AudioPlay": "Play key", "XF86AudioPause": "Play key",
+}
+
+# Keys that live outside Hyprland. "Category: description", "keys"
+EXTRA = [
+    ("Shell: search command history (fzf)",       "CTRL + R"),
+    ("Shell: insert a file path (fzf)",           "CTRL + T"),
+    ("Shell: jump into a folder (fzf)",           "ALT + C"),
+    ("Shell: cancel the running command",         "CTRL + C"),
+    ("Shell: clear the screen",                   "CTRL + L"),
+    ("Shell: delete word before cursor",          "CTRL + W"),
+    ("Shell: jump to line start / end",           "CTRL + A / CTRL + E"),
+    ("Shell: complete command or path",           "Tab"),
+    ("Shell: list files (icons, folders first)",  "ls   ll   la   lt"),
+    ("Terminal: copy / paste",                    "CTRL + SHIFT + C / V"),
+    ("Terminal: bigger / smaller / reset text",   "CTRL + SHIFT + = / - / Backspace"),
+    ("Terminal: new tab / next tab",              "CTRL + SHIFT + T / →"),
+    ("Terminal: scroll back",                     "SHIFT + PageUp"),
+    ("Theme: re-apply or switch scheme",          "apply-theme [name]"),
+]
+
+
+def scheme_colours():
+    try:
+        with open(os.path.expanduser("~/dotfiles/theme/current.json")) as f:
+            return json.load(f)["colors"]
+    except (OSError, ValueError, KeyError):
+        return {"accent": "#f0883e", "accent2": "#ffc58a"}
+
+
+def ansi(hexcol, bold=False):
+    h = hexcol.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"\033[{'1;' if bold else ''}38;2;{r};{g};{b}m"
+
+
+def mods(mask):
+    return [name for bit, name in MODS if mask & bit]
+
+
+def hypr_binds():
+    out = subprocess.run(["hyprctl", "binds", "-j"], capture_output=True, text=True).stdout
+    rows, seen = [], set()
+    for b in json.loads(out or "[]"):
+        desc = b.get("description") or ""
+        if not desc:
+            continue
+        key = KEYNAMES.get(b["key"], b["key"].upper() if len(b["key"]) == 1 else b["key"])
+        keys = " + ".join(mods(b["modmask"]) + [key])
+        if (desc, keys) in seen:
+            continue
+        seen.add((desc, keys))
+        rows.append((desc, keys))
+    return rows
+
+
+def collapse_workspaces(rows):
+    """Fold 'go to 1..10' / 'move window to 1..10' into one line each."""
+    out, ws = [], {}
+    for desc, keys in rows:
+        for prefix in ("Workspaces: go to ", "Workspaces: move window to "):
+            if desc.startswith(prefix) and desc[len(prefix):].isdigit():
+                ws.setdefault(prefix, keys.rsplit(" + ", 1)[0])
+                break
+        else:
+            out.append((desc, keys))
+    for prefix, modkeys in ws.items():
+        out.append((prefix + "1-10", f"{modkeys} + 1…0"))
+    return out
+
+
+def rows():
+    r = collapse_workspaces(hypr_binds()) + EXTRA
+    order = ["Help", "Apps", "Windows", "Focus", "Workspaces", "Mouse", "Media", "Session",
+             "Shell", "Terminal", "Theme"]
+    cat = lambda d: d.split(":", 1)[0]
+    return sorted(r, key=lambda x: (order.index(cat(x[0])) if cat(x[0]) in order else 99, x[0]))
+
+
+def main():
+    data = rows()
+    width = max(len(k) for _, k in data)
+    lines = [f"{keys:<{width}}   {desc}" for desc, keys in data]
+    menu = "--menu" in sys.argv
+    if menu and shutil.which("fuzzel"):
+        subprocess.run(["fuzzel", "--dmenu", "--prompt", "keys   ❯   ", "--width", str(width + 50),
+                        "--lines", "22", "--no-sort", "--font", "monospace:size=11"],
+                       input="\n".join(lines), text=True)
+    else:
+        col = scheme_colours()
+        head, key, reset = ansi(col["accent"], True), ansi(col["accent2"]), "\033[0m"
+        last = None
+        for (desc, keys), line in zip(data, lines):
+            c = desc.split(":", 1)[0]
+            if c != last:
+                print(f"\n{head}{c}{reset}")
+                last = c
+            print(f"  {key}{keys:<{width}}{reset}   {desc.split(':', 1)[1].strip()}")
+        print()
+
+
+if __name__ == "__main__":
+    main()

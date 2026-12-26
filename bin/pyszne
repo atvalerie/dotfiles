@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Pyszne.pl orders: what's coming and when, from the same API the website uses.
+
+  pyszne login            one-time sign-in, step 1: opens the login page
+  pyszne login 'URL'      step 2: the address you land on afterwards (it carries a
+                          one-time code; quote it)
+  pyszne token            sign in from the clipboard instead: a refresh token, or the
+                          whole oidc.user:... value from pyszne.pl's localStorage
+  pyszne status [--json]  active orders: restaurant, status, ETA (--json for the bar)
+  pyszne orders           recent orders, active or not
+  pyszne watch [ORDER]    live feed for an active order (the first one by default): one
+                          JSON line per event, "status" when the order changes,
+                          "courier" with the distance to your door when the courier
+                          shares their location. Quickshell runs this (bar/FoodState.qml)
+  pyszne logout           forget the saved sign-in
+
+The sign-in is the website's own OAuth client (consumer_web_je, PKCE). Only the refresh
+token is kept, in ~/.local/state/pyszne/token.json (0600), and it renews itself.
+"""
+import base64
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+AUTH = "https://auth.eu-central-1.production.jet-external.com"
+API = "https://rest.api.eu-central-1.production.jet-external.com"
+CLIENT = "consumer_web_je"
+SCOPE = "openid profile mobile_scope offline_access"
+REDIRECT = "https://www.pyszne.pl/signin-oidc?returnUrl=https%253A%252F%252Fwww.pyszne.pl%252F%2523main"   # what the site itself sends
+TENANT = "pl"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "pyszne"
+TOKEN = STATE / "token.json"
+PENDING = STATE / "login.json"
+
+
+def save(path, data):
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def http(method, url, data=None, headers=None):
+    h = {"User-Agent": UA, "Accept": "application/json", "Accept-Language": "pl-PL",
+         "Accept-Tenant": TENANT, **(headers or {})}
+    body = None
+    if data is not None:
+        body = urllib.parse.urlencode(data).encode()
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=body, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"error": raw[:200].decode(errors="replace")}
+
+
+# ---- sign-in ----------------------------------------------------------------------
+
+def cmd_login(args):
+    if args:
+        return finish_login(args[0])
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(16)
+    save(PENDING, {"verifier": verifier, "state": state})
+    url = f"{AUTH}/connect/authorize?" + urllib.parse.urlencode({
+        "client_id": CLIENT, "redirect_uri": REDIRECT, "response_type": "code", "scope": SCOPE,
+        "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
+        "acr_values": f"tenant:{TENANT}", "ui_locales": "pl"})
+    subprocess.run(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("Log in on the page that just opened (or open the link below). You end up on")
+    print("pyszne.pl, maybe with an error, that's fine. Copy the whole address from the")
+    print("address bar and run:  pyszne login 'THAT-ADDRESS'\n")
+    print(url)
+
+
+def finish_login(back):
+    try:
+        pending = json.loads(PENDING.read_text())
+    except (FileNotFoundError, ValueError):
+        sys.exit("pyszne: run `pyszne login` first")
+    verifier, state = pending["verifier"], pending["state"]
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(back.strip()).query)
+    if q.get("state", [""])[0] != state or not q.get("code"):
+        sys.exit("pyszne: that address has no matching code; run `pyszne login` again")
+    status, tok = http("POST", f"{AUTH}/connect/token", {
+        "client_id": CLIENT, "grant_type": "authorization_code", "code": q["code"][0],
+        "redirect_uri": REDIRECT, "code_verifier": verifier})
+    PENDING.unlink(missing_ok=True)
+    if status != 200 or "refresh_token" not in tok:
+        sys.exit(f"pyszne: sign-in failed ({status}): {tok.get('error', '')} {tok.get('error_description', '')}")
+    store(tok)
+    print("signed in")
+
+
+def cmd_token(args):
+    raw = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True).stdout.strip()
+    try:
+        d = json.loads(raw)
+        rt, at = d.get("refresh_token", ""), d.get("access_token", "")
+    except ValueError:
+        rt, at = raw, ""
+    if not rt or any(c.isspace() for c in rt):
+        sys.exit("pyszne: the clipboard has no refresh token")
+    save(TOKEN, {"refresh_token": rt, "access_token": at, "expires": 0})
+    access_token()                       # renews it now, so a bad token shows up here
+    print("signed in")
+
+
+def store(tok):
+    save(TOKEN, {"refresh_token": tok["refresh_token"], "access_token": tok.get("access_token", ""),
+                 "expires": time.time() + int(tok.get("expires_in", 0)) - 60})
+
+
+def access_token():
+    try:
+        t = json.loads(TOKEN.read_text())
+    except (FileNotFoundError, ValueError):
+        sys.exit("pyszne: not signed in, run `pyszne login`")
+    if t.get("access_token") and t.get("expires", 0) > time.time():
+        return t["access_token"]
+    status, tok = http("POST", f"{AUTH}/connect/token", {
+        "client_id": CLIENT, "grant_type": "refresh_token", "refresh_token": t["refresh_token"]})
+    if status != 200 or "access_token" not in tok:
+        sys.exit(f"pyszne: the sign-in expired ({status}), run `pyszne login`")
+    tok.setdefault("refresh_token", t["refresh_token"])
+    store(tok)
+    return tok["access_token"]
+
+
+def api(path, version=None):
+    h = {"Authorization": "Bearer " + access_token(), "x-jet-application": "OneWeb"}
+    if version:
+        h["Accept-Version"] = version          # newer endpoints refuse the default 2017-10
+    status, data = http("GET", API + path, headers=h)
+    if status != 200:
+        raise RuntimeError(f"{path}: {status} {str(data)[:200]}")
+    return data
+
+
+# ---- orders -----------------------------------------------------------------------
+
+def orders():
+    return api(f"/consumer/me/orders/{TENANT}").get("orders", [])
+
+
+def text(d, *path):
+    for p in path:
+        d = d.get(p) if isinstance(d, dict) else None
+    return d or ""
+
+
+LABELS = {"AwaitingPayment": "waiting for payment",
+          "DriverAssigned": "courier picking it up", "DriverAtRestaurant": "courier at the restaurant",
+          "DriverArriving": "courier almost there", "OrderReady": "ready", "Placed": "sent to the restaurant", "Processing": "sent to the restaurant",
+          "Accepted": "being prepared", "Confirmed": "being prepared", "Cooking": "being prepared",
+          "ReadyForPickup": "ready for pickup", "PickedUp": "on its way", "OnItsWay": "on its way",
+          "InDelivery": "on its way", "Delivered": "delivered", "Completed": "delivered",
+          "Cancelled": "cancelled", "Rejected": "rejected"}
+
+
+def stamp(s):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return None
+
+
+def clock(s):
+    """An API timestamp as local HH:MM."""
+    t = stamp(s) if s else None
+    return time.strftime("%H:%M", time.localtime(t)) if t else ""
+
+
+def active():
+    """Status and the delivery window come with the order list. The tracking endpoint
+    adds the site's own texts, the progress step, and an ETA that follows the courier
+    when they share their location (fulfillment.courier.isTrackable)."""
+    out = []
+    for o in orders():
+        st = o.get("status") or {}
+        if not st.get("isActive"):
+            continue
+        value = st.get("value", "")
+        win = st.get("estimatedCompletion") or {}
+        start, end = stamp(win.get("start")), stamp(win.get("end"))
+        try:
+            t = api(f"/consumer/me/orders/{TENANT}/{o['id']}/tracking", "2019-05")
+        except RuntimeError:
+            t = {}
+        due = stamp(text(t, "tracking", "etaUtc")) or stamp(st.get("currentDueDate"))
+        # the window the site shows ("18:35 - 18:55"); the order's own
+        # estimatedCompletion goes stale once a courier is assigned
+        shown = text(t, "annotations", "eta", "displayText")
+        hm = [x.strip() for x in shown.split("-")] if shown else []
+        if len(hm) == 2 and all(len(x) == 5 and x[2] == ":" for x in hm):
+            day = time.localtime()
+            def today(x):
+                return time.mktime((day.tm_year, day.tm_mon, day.tm_mday, int(x[:2]), int(x[3:]), 0, 0, 0, -1))
+            start, end = today(hm[0]), today(hm[1])
+            if end < start:
+                end += 86400
+        now = time.time()
+        mins = lambda t: None if t is None else max(0, round((t - now) / 60))
+        items = []
+        for it in text(o, "basket", "summary", "items") or []:
+            items.append({"qty": it.get("quantity", 1), "name": it.get("name", ""),
+                          "extras": [a.get("name", "") for a in it.get("accessories") or []],
+                          "price": it.get("price", 0)})
+        pay = o.get("payment") or {}
+        history = [{"label": LABELS.get(h.get("value", ""), h.get("value", "")),
+                    "at": clock(h.get("timestamp"))} for h in st.get("history") or []]
+        # the tracking status is finer ("DriverAssigned" while the list still says OnItsWay)
+        value = text(t, "tracking", "status") or value
+        label = LABELS.get(value) or "".join(" " + c.lower() if c.isupper() else c for c in value).strip()
+        out.append({
+            "id": o["id"],
+            "friendlyId": o.get("friendlyId", ""),
+            "restaurant": text(o, "restaurant", "displayName"),
+            "thumbnail": text(o, "restaurant", "images", "thumbnail", "uri"),
+            "phone": text(o, "restaurant", "contactNumber"),
+            "ordered": clock(text(o, "information", "createdAt")),
+            "delivery": bool(text(o, "information", "isForDelivery")),
+            "window": (f"{time.strftime('%H:%M', time.localtime(start))}-{time.strftime('%H:%M', time.localtime(end))}"
+                       if start and end else clock(st.get("currentDueDate"))),
+            "history": history,
+            "items": items,
+            "total": text(pay, "totals", "totalPaid") or text(o, "basket", "total") or 0,
+            "currency": pay.get("currencyCode") or "PLN",
+            "paidWith": text((pay.get("payments") or [{}])[0], "displayName"),
+            "url": f"https://www.pyszne.pl/order-confirmation?orderId={o['id']}",
+            "status": value,
+            "label": label,
+            "delayed": bool(st.get("isDelayed")),
+            "headline": text(t, "annotations", "primaryStatus", "displayText"),
+            "detail": text(t, "annotations", "subStatus", "displayText"),
+            "step": text(t, "annotations", "progressStep", "currentStep") or 0,
+            "steps": text(t, "annotations", "progressStep", "numberOfSteps") or 0,
+            "trackable": bool(text(t, "fulfillment", "courier", "isTrackable")),
+            "courierUpdate": clock(text(t, "tracking", "lastDeliveryUpdateAt")),
+            "etaFrom": mins(start), "etaTo": mins(end), "etaMinutes": mins(due),
+            "due": st.get("currentDueDate", ""),
+        })
+    return out
+
+
+def cmd_status(args):
+    try:
+        a = active()
+    except RuntimeError as e:
+        if "--json" in args:
+            print(json.dumps({"error": str(e)}))
+            return
+        sys.exit(f"pyszne: {e}")
+    if "--json" in args:
+        print(json.dumps({"orders": a}, ensure_ascii=False))
+        return
+    if not a:
+        print("nothing on the way")
+    for o in a:
+        if o["etaFrom"] is not None and o["etaTo"] is not None:
+            eta = f", in {o['etaFrom']}-{o['etaTo']} min"
+        elif o["etaMinutes"] is not None:
+            eta = f", in about {o['etaMinutes']} min"
+        else:
+            eta = ""
+        print(f"{o['restaurant']}: {o['label']}{eta}{' (late)' if o['delayed'] else ''}")
+
+
+def cmd_orders(args):
+    for o in orders()[:10]:
+        when = text(o, "information", "createdAt")[:16].replace("T", " ")
+        flag = "active" if text(o, "status", "isActive") else ""
+        print(f"{when}   {text(o, 'restaurant', 'displayName')}   {flag}")
+
+
+# ---- live feed: MQTT over a websocket to AWS IoT, standard library only ----------
+#
+# What the site does (its iot-core-saga chunk): MQTT to IOT with the custom authorizer
+# jet-prd-eu-customer, the user name "cw-ORDER-TIME?accessToken=TOKEN", and topics
+# order/{status,driverlocation,details,route}/TENANT/CUSTOMER/ORDER. Messages are JSON.
+# Courier positions look like {"TimeStamp", "DeliveryDetails": {"Location":
+# {"Latitude", "Longitude"}}}.
+
+IOT = "amnvd3x0n6h2a-ats.iot.eu-west-1.amazonaws.com"
+AUTHORIZER = "jet-prd-eu-customer"
+TOPICS = ("status", "driverlocation", "details", "route")
+
+
+class Feed:
+    """Just enough websocket (RFC 6455) and MQTT 3.1.1 for one subscriber."""
+
+    def __init__(self, host, username, client_id):
+        import socket
+        import ssl
+        raw = socket.create_connection((host, 443), timeout=30)
+        self.s = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        self.s.sendall((f"GET /mqtt HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n"
+                        f"User-Agent: {UA}\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.s.recv(4096)
+            if not chunk:
+                raise ConnectionError("websocket: closed during the handshake")
+            head += chunk
+        head, self.buf = head.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise ConnectionError("websocket: " + head.split(b"\r\n")[0].decode(errors="replace"))
+        self.mq = b""
+        u = username.encode()
+        payload = self.string(client_id.encode()) + self.string(u)
+        var = self.string(b"MQTT") + bytes([4, 0x80, 0, 60])     # 3.1.1, user name, keepalive 60
+        self.send(0x10, var + payload)
+        kind, body = self.packet()
+        if kind != 0x20 or body[1] != 0:
+            raise ConnectionError(f"mqtt: connection refused ({body[1] if len(body) > 1 else '?'})")
+
+    @staticmethod
+    def string(b):
+        return len(b).to_bytes(2, "big") + b
+
+    def send(self, header, body):
+        n, length = len(body), b""
+        while True:
+            byte, n = n % 128, n // 128
+            length += bytes([byte | (0x80 if n else 0)])
+            if not n:
+                break
+        self.ws(bytes([header]) + length + body)
+
+    def ws(self, data):
+        mask = secrets.token_bytes(4)
+        n = len(data)
+        head = bytes([0x82])
+        if n < 126:
+            head += bytes([0x80 | n])
+        elif n < 65536:
+            head += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+        else:
+            head += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+        self.s.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def read(self, n):
+        while len(self.buf) < n:
+            chunk = self.s.recv(65536)
+            if not chunk:
+                raise ConnectionError("websocket: closed")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def frame(self):
+        b0, b1 = self.read(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = int.from_bytes(self.read(2), "big")
+        elif n == 127:
+            n = int.from_bytes(self.read(8), "big")
+        data = self.read(n)
+        op = b0 & 0x0F
+        if op == 8:
+            raise ConnectionError("websocket: server closed")
+        if op == 9:                                 # ping: pong back
+            self.s.sendall(bytes([0x8A, 0x80]) + secrets.token_bytes(4))
+        return data if op in (0, 2) else b""
+
+    def packet(self):
+        while True:
+            if len(self.mq) >= 2:
+                mult, n, i = 1, 0, 1
+                while i < len(self.mq):
+                    b = self.mq[i]
+                    n += (b & 0x7F) * mult
+                    mult *= 128
+                    i += 1
+                    if not b & 0x80:
+                        break
+                else:
+                    i = None
+                if i is not None and len(self.mq) >= i + n:
+                    kind, body = self.mq[0], self.mq[i:i + n]
+                    self.mq = self.mq[i + n:]
+                    return kind & 0xF0, body
+            self.mq += self.frame()
+
+    def subscribe(self, topics):
+        body = (1).to_bytes(2, "big") + b"".join(self.string(t.encode()) + b"\x01" for t in topics)
+        self.send(0x82, body)
+
+    def ping(self):
+        self.send(0xC0, b"")
+
+
+def distance(a, b):
+    """Metres between two (lat, lon) points."""
+    import math
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 6371000 * 2 * math.asin(math.sqrt(h))
+
+
+def cmd_watch(args):
+    import select
+    from datetime import datetime, timezone
+    def emit(**kw):
+        print(json.dumps(kw), flush=True)
+    ords = [o for o in orders() if text(o, "status", "isActive")]
+    if args:
+        ords = [o for o in ords if o["id"] == args[0]]
+    if not ords:
+        emit(event="none")
+        return
+    o = ords[0]
+    oid, customer = o["id"], text(o, "consumer", "id")
+    loc = text(o, "consumer", "deliveryAddress", "location") or {}
+    home = (loc.get("latitude"), loc.get("longitude")) if loc.get("latitude") is not None else None
+    while True:
+        try:
+            when = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            cid = f"cw-{oid}-{when}"
+            user = (f"{cid}?accessToken={urllib.parse.quote(access_token(), safe='')}"
+                    f"&x-amz-customauthorizer-name={AUTHORIZER}")
+            f = Feed(IOT, user, cid)
+            f.subscribe([f"order/{t}/{TENANT}/{customer}/{oid}" for t in TOPICS])
+            kind, body = f.packet()
+            granted = [c < 0x80 for c in body[2:]] if kind == 0x90 else []
+            if not granted or not all(granted):
+                raise ConnectionError(f"mqtt: subscriptions refused {list(body[2:])}")
+            emit(event="connected", order=oid)
+            last = time.time()
+            while True:
+                ready, _, _ = select.select([f.s], [], [], 30) if not f.buf else ([f.s], [], [])
+                if time.time() - last > 45:
+                    f.ping()
+                    last = time.time()
+                if not ready:
+                    continue
+                kind, body = f.packet()
+                if kind != 0x30:
+                    continue
+                n = int.from_bytes(body[:2], "big")
+                topic = body[2:2 + n].decode(errors="replace")
+                rest = body[2 + n:]
+                try:
+                    msg = json.loads(rest)
+                except ValueError:
+                    continue
+                part = topic.split("/")[1] if "/" in topic else topic
+                if part == "driverlocation":
+                    l = (msg.get("DeliveryDetails") or {}).get("Location") or {}
+                    lat, lon = l.get("Latitude"), l.get("Longitude")
+                    if lat is None or lon is None:
+                        continue
+                    meters = round(distance((float(lat), float(lon)), (float(home[0]), float(home[1])))) if home else None
+                    emit(event="courier", meters=meters, at=clock(msg.get("TimeStamp")) or time.strftime("%H:%M"))
+                else:
+                    emit(event=part)                  # status, details, route: re-read the order
+        except (OSError, ConnectionError, ValueError) as e:
+            emit(event="disconnected", error=str(e)[:200])
+            time.sleep(20)
+            if not any(x["id"] == oid and text(x, "status", "isActive") for x in orders()):
+                emit(event="none")
+                return
+
+
+def cmd_logout(args):
+    TOKEN.unlink(missing_ok=True)
+    print("signed out here (the website session is separate)")
+
+
+def main():
+    cmds = {"login": cmd_login, "token": cmd_token, "watch": cmd_watch, "status": cmd_status, "orders": cmd_orders, "logout": cmd_logout}
+    if len(sys.argv) < 2 or sys.argv[1] not in cmds:
+        print(__doc__.strip())
+        sys.exit(2)
+    cmds[sys.argv[1]](sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()

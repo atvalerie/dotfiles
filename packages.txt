@@ -1,0 +1,26 @@
+# Everything this setup uses (official / CachyOS repos). bin/cinder-install installs them.
+hyprland hyprpolkitagent hypridle hyprlock hyprsunset quickshell qt6-shadertools
+kitty fuzzel dolphin
+grim slurp swappy cliphist wl-clipboard zbar ffmpeg
+playerctl wireplumber cava ddcutil easyeffects libnotify xdg-utils curl
+qt6ct adw-gtk-theme adwaita-icon-theme ttf-googlesanscode-nerd
+noto-fonts noto-fonts-cjk noto-fonts-emoji
+# KDE apps (Dolphin, EasyEffects) in the Cinder colours
+breeze-icons kirigami qqc2-desktop-style
+fastfetch chafa imagemagick eza fzf
+python git
+# for hyprpm (builds hyprbars)
+cmake meson cpio pkgconf
+vdirsyncer
+khal
+gnome-keyring
+tesseract
+tesseract-data-eng
+tesseract-data-pol
+spotify-launcher
+python-fonttools
+# Code - OSS (bin/code-build) and remote desktop (bin/vnc)
+code wayvnc nftables openssh rsync
+# Helium is in the AUR (helium-browser-bin): install it with your AUR helper
+# The login screen (bin/install-greeter) needs greetd
+greetd

@@ -1,0 +1,47 @@
+#
+# ~/.bashrc  (managed in ~/dotfiles/bash/bashrc)
+#
+
+# If not running interactively, don't do anything
+[[ $- != *i* ]] && return
+
+export PATH="$HOME/.local/bin:$HOME/dotfiles/bin:$HOME/.cargo/bin:$PATH"
+
+# History
+HISTSIZE=10000
+HISTFILESIZE=20000
+HISTCONTROL=ignoreboth:erasedups
+shopt -s histappend checkwinsize
+
+# Colours + prompt generated from the active scheme by apply-theme
+[[ -r ~/dotfiles/bash/theme.sh ]] && source ~/dotfiles/bash/theme.sh
+
+alias grep='grep --color=auto'
+alias diff='diff --color=auto'
+alias ip='ip -color=auto'
+
+if command -v eza >/dev/null; then
+    alias ls='eza --icons=auto --group-directories-first'
+    alias ll='eza -l --icons=auto --group-directories-first --git --time-style=relative'
+    alias la='eza -la --icons=auto --group-directories-first --git --time-style=relative'
+    alias lt='eza --tree --level=2 --icons=auto --group-directories-first'
+else
+    alias ls='ls --color=auto --group-directories-first'
+    alias ll='ls -lh'
+    alias la='ls -lha'
+fi
+
+# fzf: Ctrl+R history, Ctrl+T files, Alt+C cd
+if command -v fzf >/dev/null; then
+    eval "$(fzf --bash)"
+fi
+
+# Greeting: fastfetch in fresh kitty windows only (not nested shells, scripts or pipes)
+if [[ $TERM == xterm-kitty && -t 1 && ${SHLVL:-1} -le 1 ]] && command -v fastfetch >/dev/null; then
+    # privacy mode (VNC, streaming, bin/privacy): no logo picture
+    if ~/dotfiles/bin/privacy status >/dev/null 2>&1; then fastfetch --logo none; else fastfetch; fi
+fi
+
+# This machine's own additions (toolchains, PATH entries installers append): bash/local.sh,
+# which git ignores. Installers that edit ~/.bashrc edit this file, so move their lines there.
+[[ -r ~/dotfiles/bash/local.sh ]] && source ~/dotfiles/bash/local.sh

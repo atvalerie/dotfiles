@@ -1,0 +1,20 @@
+{
+  "host": "",
+  "public_port": 59772,
+  "port": 5977,
+  "knock_port": 5978,
+  "public_knock_port": 59773,
+  "user": "",
+  "trusted": [],
+  "gate_minutes": 15,
+  "idle_minutes": 15,
+  "max_fps": 30,
+  "size": "1920x1080",
+  "rsa_key": "~/.config/wayvnc/rsa_key.pem",
+  "lockout": {
+    "failures": 5,
+    "window_minutes": 15,
+    "lock_minutes": 30,
+    "knock_global_per_hour": 30
+  }
+}

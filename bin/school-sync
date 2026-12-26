@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Sync school data from Vulcan (UONET+ "Hebe" mobile API) into ~/.cache/school.json
+# for the bar, popups and widgets, and send desktop notifications for news since the
+# last run (changed or cancelled lessons, exams, homework, grades, messages).
+# Device keys come from bin/vulcan-register (~/.local/share/vulcan, never the repo).
+#   school-sync            sync, notify about news
+#   school-sync --quiet    sync, no notifications
+set -euo pipefail
+DIR="$HOME/.local/share/vulcan"
+[[ -f $DIR/account.json ]] || { echo "No Vulcan device: run vulcan-register first" >&2; exit 1; }
+read -r -d '' CODE <<'PY' || true
+import asyncio, datetime as dt, json, os, re, subprocess, sys
+from vulcan import Account, Keystore
+from vulcan._api import Api
+
+KEYS = sys.argv[1]
+QUIET = "--quiet" in sys.argv[2:]
+CACHE = os.path.expanduser("~/.cache/school.json")
+STATE = os.path.expanduser("~/.local/state/school/seen.json")
+CONFIG = os.path.expanduser("~/dotfiles/config/school.json")   # {"excused": [{"subject", "until"}]}
+DAYS = 35
+# Change.Type: 1 cancelled, 2 substitution, 3 moved (the schedule entry is the OLD slot;
+# the change record has the new time slot and, if another day, ChangeDateAt), 4 other
+STATUS = {1: "cancelled", 2: "substitute", 3: "moved", 4: "changed"}
+
+def name(p):  return (p or {}).get("DisplayName") or (p or {}).get("Name") or ""
+def day(s):   return (s or "")[:10]
+def text(s, n=160):
+    s = re.sub(r"<[^>]+>", " ", s or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+async def fetch():
+    ks = Keystore.load(open(KEYS + "/keystore.json").read())
+    acc = Account.load(open(KEYS + "/account.json").read())
+    api = Api(ks, acc)
+    try:
+        st = (await api.get("api/mobile/register/hebe"))[0]
+        unit = st["Unit"]["RestURL"].rstrip("/") + "/mobile/"
+        period = next((p for p in st["Periods"] if p["Current"]), st["Periods"][-1])
+        today = dt.date.today()
+        base = {"lastId": "-2147483648", "pageSize": 500, "lastSyncDate": "1970-01-01 00:00:00"}
+        pupil = {**base, "unitId": st["Unit"]["Id"], "pupilId": st["Pupil"]["Id"], "periodId": period["Id"]}
+        # from two weeks back: a lesson moved into the coming days is recorded on its old date
+        span = {"dateFrom": (today - dt.timedelta(days=14)).isoformat(), "dateTo": (today + dt.timedelta(days=DAYS)).isoformat()}
+        get = lambda ep, q: api.get(unit + ep, q)
+        box = (st.get("MessageBox") or {}).get("GlobalKey")
+        res = await asyncio.gather(
+            get("schedule/byPupil", {**pupil, **span}),
+            get("schedule/changes/byPupil", {**pupil, **span}),
+            get("exam/byPupil", pupil),
+            get("homework/byPupil", pupil),
+            get("grade/byPupil", pupil),
+            get("messages/received/byBox", {**base, "box": box, "pupilId": st["Pupil"]["Id"], "folder": 1}) if box else asyncio.sleep(0, []),
+            return_exceptions=True)
+        names = ["schedule", "changes", "exams", "homework", "grades", "messages"]
+        out, errors = {}, []
+        for n, r in zip(names, res):
+            if isinstance(r, Exception):
+                errors.append(f"{n}: {type(r).__name__}")
+                r = None
+            out[n] = r or []
+        out["errors"] = errors
+        out["class"] = (st.get("ClassDisplay") or "")
+        return out
+    finally:
+        await api.close()
+
+def lesson(l, c=None):
+    ts = l.get("TimeSlot") or {}
+    ch = l.get("Change") or {}
+    return {
+        "id": l["Id"],
+        "date": day(l["DateAt"]),
+        "position": ts.get("Position"),
+        "start": ts.get("Start", ""), "end": ts.get("End", ""),
+        "subject": (l.get("Subject") or {}).get("Name") or text(l.get("Event"), 40),
+        "short": (l.get("Subject") or {}).get("Kod") or "",
+        "room": (l.get("Room") or {}).get("Code", ""),
+        "teacher": name(l.get("TeacherPrimary")),
+        "group": name(l.get("Distribution")),
+        "status": STATUS.get(ch.get("Type"), "changed") if ch else "normal",
+        "note": text((c or {}).get("PupilNote") or (c or {}).get("Reason") or "", 80),
+    }
+
+def build(raw):
+    today = dt.date.today().isoformat()
+    sched = {l["Id"]: l for l in raw["schedule"] if l.get("Visible") is not False}
+    changes = {}
+    for c in raw["changes"]:
+        if c.get("ScheduleId"): changes.setdefault(c["ScheduleId"], c)
+    days = {}
+    def put(x):
+        if x["date"] >= today: days.setdefault(x["date"], []).append(x)
+    for l in sched.values():
+        c = changes.get(l["Id"])
+        x = lesson(l, c)
+        if c and (c.get("Change") or {}).get("Type") == 3:
+            # a move: the old slot says where it went, the new slot gets its own entry
+            ts = c.get("TimeSlot") or {}
+            new = {"date": day(c.get("ChangeDateAt")) or x["date"], "start": ts.get("Start", ""),
+                   "end": ts.get("End", ""), "position": ts.get("Position")}
+            old = {"date": x["date"], "start": x["start"], "end": x["end"]}
+            x["status"] = "moved"
+            x["to"] = new
+            put(x)
+            put({**x, **new, "id": f"{x['id']}-to", "status": "movedin", "to": None, "from": old,
+                 "room": (c.get("Room") or {}).get("Code") or x["room"],
+                 "teacher": name(c.get("TeacherPrimary")) or x["teacher"]})
+        else:
+            if c and x["status"] == "normal": x["status"] = STATUS.get((c.get("Change") or {}).get("Type"), "changed")
+            if x["status"] == "substitute":
+                x["teacher"] = name(c.get("TeacherPrimary")) or x["teacher"] if c else x["teacher"]
+                if c and c.get("Room"): x["room"] = c["Room"].get("Code", x["room"])
+            put(x)
+    # lessons you're excused from (config/school.json): shown, but not part of your day
+    try:
+        excused = json.load(open(CONFIG)).get("excused", [])
+    except (OSError, ValueError):
+        excused = []
+    for d in days.values():
+        for x in d:
+            if x["status"] in ("cancelled", "moved"):
+                continue
+            if any(e.get("subject", "").lower() == x["subject"].lower() and x["date"] <= e.get("until", "9999")
+                   for e in excused):
+                x["status"] = "excused"
+        d.sort(key=lambda x: (x["start"], x["position"] or 0))
+    exams = sorted(({
+        "id": e["Id"], "date": day(e["DeadlineAt"]), "type": e.get("Type", ""),
+        "subject": (e.get("Subject") or {}).get("Name", ""), "content": text(e.get("Content"), 120),
+    } for e in raw["exams"] if day(e["DeadlineAt"]) >= today), key=lambda x: x["date"])
+    homework = sorted(({
+        "id": h["Id"], "date": day(h.get("DeadlineAt") or h.get("DateAt")),
+        "subject": (h.get("Subject") or {}).get("Name", ""), "content": text(h.get("Content"), 120),
+    } for h in raw["homework"] if day(h.get("DeadlineAt") or h.get("DateAt")) >= today), key=lambda x: x["date"])
+    grades = sorted(({
+        "id": g["Id"], "date": (g.get("CreatedAt") or "")[:16], "value": g.get("Content", ""),
+        "subject": ((g.get("Column") or {}).get("Subject") or {}).get("Name", ""),
+        "what": (g.get("Column") or {}).get("Name") or ((g.get("Column") or {}).get("Category") or {}).get("Name", ""),
+        "weight": (g.get("Column") or {}).get("Weight"),
+    } for g in raw["grades"]), key=lambda x: x["date"], reverse=True)
+    msgs = sorted(({
+        "id": m["Id"], "date": (m.get("SentAt") or "")[:16], "from": text((m.get("Sender") or {}).get("Name"), 60),
+        "subject": text(m.get("Subject"), 100), "unread": not m.get("ReadAt"),
+    } for m in raw["messages"] if not m.get("Withdrawn")), key=lambda x: x["date"], reverse=True)
+    return {
+        "updated": dt.datetime.now().isoformat(timespec="seconds"),
+        "errors": raw["errors"],
+        "class": raw["class"],
+        "days": days,
+        "exams": exams,
+        "homework": homework,
+        "grades": grades[:30],
+        "messages": {"unread": sum(m["unread"] for m in msgs), "recent": msgs[:15]},
+    }
+
+def weekday(d):
+    t = dt.date.today()
+    x = dt.date.fromisoformat(d)
+    if x == t: return "today"
+    if x == t + dt.timedelta(days=1): return "tomorrow"
+    if x < t + dt.timedelta(days=7): return x.strftime("%A")
+    return x.strftime("%A %-d %b")
+
+def news(data):
+    """(key, title, body) for everything worth a notification."""
+    for d, lessons in data["days"].items():
+        for l in lessons:
+            st = l["status"]
+            if st in ("normal", "movedin", "excused"):
+                continue                       # a move is announced once, from its old slot
+            room = f"   room {l['room']}" if l["room"] else ""
+            if st == "moved":
+                to = l["to"]
+                same = to["date"] == l["date"]
+                title = f"{l['subject']} moved"
+                body = (f"{weekday(l['date'])}   {l['start']}  →  {to['start']}" if same else
+                        f"{weekday(l['date'])} {l['start']}  →  {weekday(to['date'])} {to['start']}") + room
+            elif st == "cancelled":
+                title, body = f"{l['subject']} cancelled", f"{weekday(d)}   {l['start']}"
+            elif st == "substitute":
+                title = f"{l['subject']}: substitution"
+                body = f"{weekday(d)}   {l['start']}{room}" + (f"\n{l['teacher']}" if l["teacher"] else "")
+            else:
+                title, body = f"{l['subject']} changed", f"{weekday(d)}   {l['start']}{room}"
+            if l["note"]: body += f"\n{l['note']}"
+            key = f"l{l['id']}:{st}" + (f":{l['to']['date']}{l['to']['start']}" if st == "moved" else "")
+            yield (key, title, body)
+    for e in data["exams"]:
+        yield (f"e{e['id']}", f"{e['type'] or 'Exam'}: {e['subject']}", f"{weekday(e['date'])}   {e['date']}\n{e['content']}")
+    for h in data["homework"]:
+        yield (f"h{h['id']}", f"Homework: {h['subject']}", f"due {weekday(h['date'])}\n{h['content']}")
+    for g in data["grades"]:
+        yield (f"g{g['id']}", f"{g['value']}   {g['subject']}", g["what"])
+    for m in data["messages"]["recent"]:
+        if m["unread"]:
+            yield (f"m{m['id']}", f"Message from {m['from']}", m["subject"])
+
+def main():
+    raw = asyncio.run(fetch())
+    data = build(raw)
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    tmp = CACHE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CACHE)
+
+    items = list(news(data))
+    first = not os.path.exists(STATE)
+    seen = set() if first else set(json.load(open(STATE)))
+    fresh = [i for i in items if i[0] not in seen]
+    if not first and not QUIET:
+        for key, title, body in fresh[:8]:
+            subprocess.run(["notify-send", "-a", "School", "-i", "x-office-calendar", title, body], check=False)
+        if len(fresh) > 8:
+            subprocess.run(["notify-send", "-a", "School", f"{len(fresh) - 8} more school updates"], check=False)
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w") as f:
+        json.dump(sorted(seen | {i[0] for i in items}), f)
+    print(f"synced: {sum(map(len, data['days'].values()))} lessons, {len(data['exams'])} exams, "
+          f"{len(data['homework'])} homework, {data['messages']['unread']} unread"
+          + (f", {len(fresh)} new" if not first else ", first run (no notifications)")
+          + (f"; errors: {', '.join(data['errors'])}" if data["errors"] else ""))
+
+main()
+PY
+exec "$DIR/venv/bin/python" -I -c "$CODE" "$DIR" "$@"

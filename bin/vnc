@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""Remote desktop over VNC, behind a gate.
+
+  vnc open [--ip IP] [--minutes N] [--size WxH]
+                                     start a session: the VNC output, wayvnc, a one-time
+                                     password, and a firewall opening for your IP (taken
+                                     from the SSH connection when --ip isn't given)
+  vnc password                       another one-time password for the running session
+  vnc size WxH                       resize the VNC screen of the running session
+  vnc kick                           disconnect clients, keep the session (TOTP back in)
+  vnc close                          end it: windows go back to the desk, gate shuts
+  vnc status                         what's running, who's connected, what's open
+  vnc totp [--new]                   the TOTP secret as an otpauth:// link (Vaultwarden)
+
+Typical use from anywhere: `ssh you@host vnc open`, then connect a VNC client
+to host:59772 with your login and the printed password. Each password works once. A
+current TOTP code (8 digits, SHA-512) also works once, for reconnecting without SSH
+while your IP is still open.
+
+The session closes by itself after `idle_minutes` with nobody connected. While a client
+is connected, privacy mode is on (bin/privacy). Settings: config/vnc.json.
+
+At home: connections from a trusted network ("trusted" in config/vnc.json, "lan" is this
+machine's own network minus the router) need no password at all, and the knock page
+starts a session without a code. From outside there is no lasting password: every
+login is a TOTP code or a one-time password from `vnc open` over SSH.
+Gate (nftables, sudoers rule, PAM): bin/vnc-install-gate, run once with sudo.
+
+Without SSH (school PCs): open http://HOST:KNOCK_PORT, type a TOTP code, then log in
+with the next code. Runs as the user unit cinder-vnc-knock.
+
+Internal: `vnc knock` (that page), `vnc watch` (the session's watcher unit), `vnc pam-check` (wayvnc's PAM).
+"""
+import argparse
+import base64
+import fcntl
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import pwd
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+from contextlib import contextmanager
+from pathlib import Path
+
+HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+DOTFILES = HOME / "dotfiles"
+CONFIG = DOTFILES / "config" / "vnc.json"
+STATE = HOME / ".local" / "state" / "cinder-vnc"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+RUN = RUNTIME / "cinder-vnc"
+SOCK = RUN / "ctl.sock"
+OUTPUT = "HEADLESS-VNC"
+UNIT = "cinder-vnc"
+WATCH_UNIT = "cinder-vnc-watch"
+STATE_FILE = RUN / "state.json"           # for the bar (quickshell/bar/VncState.qml)
+ALLOW = "/usr/local/bin/cinder-vnc-allow"
+PRIVACY = DOTFILES / "bin" / "privacy"
+ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"     # no 0/o, 1/l/i
+
+TOTP_DIGITS, TOTP_PERIOD, TOTP_ALGO = 8, 30, "sha512"
+
+
+def cfg():
+    c = json.loads(CONFIG.read_text())
+    # your public address and login go in config/local.json ("vnc"), which git ignores
+    try:
+        c.update(json.loads((CONFIG.parent / "local.json").read_text()).get("vnc", {}))
+    except (OSError, ValueError):
+        pass
+    c["user"] = c.get("user") or pwd.getpwuid(os.getuid()).pw_name
+    c["rsa_key"] = os.path.expanduser(c["rsa_key"])
+    return c
+
+
+def log(msg):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "sessions.log", "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+
+
+def run(*cmd, check=False, quiet=True, **kw):
+    return subprocess.run(cmd, check=check, text=True,
+                          stdout=subprocess.PIPE if quiet else None,
+                          stderr=subprocess.PIPE if quiet else None, **kw)
+
+
+def notify(summary, body="", urgency="normal"):
+    env = dict(os.environ)
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={RUNTIME}/bus")
+    run("notify-send", "-a", "VNC", "-u", urgency, summary, body, env=env)
+
+
+# ---- Hyprland -------------------------------------------------------------------
+
+def hypr_env():
+    """Find the running Hyprland when called from SSH or a systemd unit.
+
+    Checked on every call: a long-running unit (the knock page) keeps the session it
+    started in, and after a logout and login that one is gone."""
+    os.environ.setdefault("XDG_RUNTIME_DIR", str(RUNTIME))
+    r = run("hyprctl", "instances", "-j")
+    try:
+        inst = json.loads(r.stdout)
+    except (json.JSONDecodeError, TypeError):
+        inst = []
+    if not inst:
+        sys.exit("vnc: no Hyprland session is running")
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    live = next((i for i in inst if i["instance"] == sig), inst[0])
+    os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = live["instance"]
+    os.environ["WAYLAND_DISPLAY"] = live["wl_socket"]
+
+
+def hypr_lua(expr):
+    """Run Lua inside Hyprland (hypr/modules/vnc.lua sets _G.cinder_vnc)."""
+    run("hyprctl", "dispatch", f"(function() {expr}; return hl.dsp.no_op() end)()")
+
+
+def output_info():
+    r = run("hyprctl", "monitors", "-j")
+    try:
+        return next((m for m in json.loads(r.stdout) if m["name"] == OUTPUT), None)
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
+# ---- systemd units --------------------------------------------------------------
+
+def unit_active(name):
+    return run("systemctl", "--user", "is-active", "--quiet", name).returncode == 0
+
+
+def start_unit(name, cmd):
+    run("systemctl", "--user", "reset-failed", name)
+    env = [f"--setenv={k}={os.environ[k]}" for k in
+           ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE") if k in os.environ]
+    run("systemd-run", "--user", "--quiet", "--collect", f"--unit={name}", *env, *cmd, check=True)
+
+
+# ---- wayvnc ---------------------------------------------------------------------
+
+def clients():
+    if not SOCK.exists():
+        return []
+    r = run("wayvncctl", "-S", str(SOCK), "-j", "client-list")
+    try:
+        return json.loads(r.stdout) or []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def port_busy(port):
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def start_wayvnc(c):
+    RUN.mkdir(parents=True, exist_ok=True)
+    conf = RUN / "wayvnc.cfg"
+    conf.write_text("\n".join([
+        "address=0.0.0.0",
+        f"port={c['port']}",
+        "enable_auth=true",
+        "enable_pam=true",                       # passwords checked by `vnc pam-check`
+        f"rsa_private_key_file={c['rsa_key']}",
+        "xkb_layout=us",
+        "",
+    ]))
+    conf.chmod(0o600)
+    start_unit(UNIT, ["wayvnc", "-C", str(conf), "-S", str(SOCK), "-o", OUTPUT,
+                      "-r", "-R", "-f", str(c["max_fps"]), "-n", "Cinder"])
+    for _ in range(50):
+        if port_busy(c["port"]) and SOCK.exists():
+            return
+        time.sleep(0.1)
+    sys.exit("vnc: wayvnc didn't start; see `journalctl --user -u cinder-vnc`")
+
+
+# ---- the gate (nftables via a root helper) ---------------------------------------
+
+def gate_installed():
+    return os.path.exists(ALLOW)
+
+
+def gate(*args):
+    if not gate_installed():
+        return None
+    return run("sudo", "-n", ALLOW, *args)
+
+
+def needs_gate(ip):
+    a = ipaddress.ip_address(ip)
+    return not (a.is_loopback or a.is_private or a.is_link_local)
+
+
+# ---- one-time passwords and TOTP -------------------------------------------------
+
+@contextmanager
+def locked():
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(STATE / "lock", "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        path = STATE / "auth.json"
+        try:
+            data = json.loads(path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            data = {}
+        data.setdefault("tokens", [])
+        data.setdefault("failures", [])
+        data.setdefault("locked_until", 0)
+        data.setdefault("totp_counter", 0)
+        yield data
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.chmod(0o600)
+        tmp.replace(path)
+
+
+def norm(pw):
+    return "".join(ch for ch in pw.lower() if ch.isalnum())
+
+
+def digest(pw):
+    return hashlib.sha256(norm(pw).encode()).hexdigest()
+
+
+# ---- trusted networks ----------------------------------------------------------
+
+def trusted_nets(c):
+    """Networks whose clients skip the password. "lan" is this machine's IPv4 network.
+    The router itself never counts: with hairpin NAT, outside traffic can come from it."""
+    nets = []
+    for t in c.get("trusted", []):
+        if t == "lan":
+            for l in run("ip", "-4", "-o", "addr", "show", "scope", "global").stdout.splitlines():
+                nets.append(ipaddress.ip_interface(l.split()[3]).network)
+        else:
+            nets.append(ipaddress.ip_network(t, strict=False))
+    return nets
+
+
+def is_trusted(ip, c):
+    try:
+        a = ipaddress.ip_address(ip.removeprefix("::ffff:"))
+    except ValueError:
+        return False
+    routers = {w[2] for l in run("ip", "route", "show", "default").stdout.splitlines()
+               if len(w := l.split()) > 2 and w[1] == "via"}
+    return str(a) not in routers and any(a in n for n in trusted_nets(c))
+
+
+def vnc_peers(c):
+    """Remote addresses of every connection on the VNC port right now."""
+    out = run("ss", "-Htn", "state", "established", f"( sport = :{c['port']} )").stdout
+    peers = []
+    for l in out.splitlines():
+        w = l.split()
+        if len(w) >= 4:
+            peers.append(w[-1].rsplit(":", 1)[0].strip("[]"))
+    return peers
+
+
+def from_trusted(c):
+    """wayvnc doesn't hand PAM the client's address, so look at the port: trusted only
+    when every connection on it comes from a trusted network. Someone from outside who
+    is connecting (or connected) at the same time means everyone types a password."""
+    peers = vnc_peers(c)
+    return bool(peers) and all(is_trusted(p, c) for p in peers)
+
+
+def new_token(minutes):
+    raw = "".join(secrets.choice(ALPHABET) for _ in range(20))
+    with locked() as d:
+        now = time.time()
+        d["tokens"] = [t for t in d["tokens"] if t["expires"] > now]
+        d["tokens"].append({"hash": digest(raw), "expires": now + minutes * 60})
+    return "-".join(raw[i:i + 5] for i in range(0, 20, 5))
+
+
+def totp_secret(create=False):
+    path = STATE / "totp.secret"
+    if create or not path.exists():
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_text(base64.b32encode(secrets.token_bytes(40)).decode().rstrip("="))
+        path.chmod(0o600)
+    return path.read_text().strip()
+
+
+def totp_at(secret, counter):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    h = hmac.new(key, struct.pack(">Q", counter), TOTP_ALGO).digest()
+    o = h[-1] & 0x0F
+    code = (struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** TOTP_DIGITS
+    return str(code).zfill(TOTP_DIGITS)
+
+
+def check_password(user, pw, c, count=True):
+    """True if pw is an unused one-time password or a fresh TOTP code. Burns it.
+    count=False leaves failures to the caller (the knock page limits per IP)."""
+    lo = c["lockout"]
+    with locked() as d:
+        now = time.time()
+        if d["locked_until"] > now:
+            return False, "locked out"
+        right_user = hmac.compare_digest(user.encode(), c["user"].encode())
+        h = digest(pw) if right_user else ""
+        d["tokens"] = [t for t in d["tokens"] if t["expires"] > now]
+        for t in d["tokens"]:
+            if hmac.compare_digest(t["hash"], h):
+                d["tokens"].remove(t)
+                d["failures"] = []
+                return True, "one-time password"
+        p = norm(pw)
+        secret_file = STATE / "totp.secret"
+        if right_user and p.isdigit() and len(p) == TOTP_DIGITS and secret_file.exists():
+            secret = secret_file.read_text().strip()
+            now_c = int(now // TOTP_PERIOD)
+            for ctr in (now_c - 1, now_c, now_c + 1):
+                if ctr > d["totp_counter"] and hmac.compare_digest(totp_at(secret, ctr), p):
+                    d["totp_counter"] = ctr          # this code and older ones are spent
+                    d["failures"] = []
+                    return True, "TOTP"
+        if not count:
+            return False, "wrong password"
+        d["failures"] = [f for f in d["failures"] if f > now - lo["window_minutes"] * 60] + [now]
+        if len(d["failures"]) >= lo["failures"]:
+            d["locked_until"] = now + lo["lock_minutes"] * 60
+            d["failures"] = []
+            notify("VNC login locked", f"{lo['failures']} wrong passwords, no logins for "
+                   f"{lo['lock_minutes']} minutes", "critical")
+            return False, "wrong password, now locked out"
+        return False, "wrong password"
+
+
+# ---- commands --------------------------------------------------------------------
+
+def valid_size(size):
+    try:
+        w, h = (int(n) for n in size.lower().split("x"))
+    except (ValueError, AttributeError):
+        return None
+    # landscape only: a portrait size means the knock came from a phone, not the VNC PC
+    return f"{w}x{h}" if 640 <= w <= 7680 and 480 <= h <= 4320 and w >= h else None
+
+
+def open_session(c, ip, minutes, size=None):
+    """Output, wayvnc, watcher, and the gate for ip. Returns the opened IP or None.
+    size only applies when the output is created (set it to the client's screen)."""
+    hypr_env()
+    if ip and needs_gate(ip) and not gate_installed():
+        sys.exit("vnc: the gate isn't installed, so the VNC port would be open to everyone.\n"
+                 "     Run `sudo ~/dotfiles/bin/vnc-install-gate` once at the machine.")
+    if not unit_active(UNIT) and port_busy(c["port"]):
+        sys.exit(f"vnc: port {c['port']} is taken by another VNC server (the old manual "
+                 "wayvnc?). Stop it first.")
+
+    if not output_info():
+        hypr_lua(f'_G.cinder_vnc.place("{valid_size(size or "") or c["size"]}")')
+        run("hyprctl", "output", "create", "headless", OUTPUT, check=True)
+        time.sleep(0.5)
+    if not unit_active(UNIT):
+        start_wayvnc(c)
+        log("session opened")
+    if not unit_active(WATCH_UNIT):
+        start_unit(WATCH_UNIT, [sys.executable, "-I", str(Path(__file__).resolve()), "watch"])
+
+    opened = None
+    if ip and needs_gate(ip):
+        r = gate("add", ip, str(minutes))
+        if r.returncode != 0:
+            sys.exit(f"vnc: couldn't open the gate for {ip}: {(r.stderr or r.stdout).strip()}")
+        opened = ip
+        log(f"gate opened for {ip}, {minutes} min")
+    return opened
+
+
+def cmd_open(a):
+    c = cfg()
+    minutes = a.minutes or c["gate_minutes"]
+    ip = a.ip or (os.environ.get("SSH_CONNECTION", "").split() or [None])[0]
+    if a.size and not valid_size(a.size):
+        sys.exit("vnc: --size is WIDTHxHEIGHT, e.g. 1920x1080")
+    opened = open_session(c, ip, minutes, a.size)
+    pw = new_token(minutes)
+    host = c["host"] or "<your host>"
+    if opened:
+        print(f"VNC       {host}:{c['public_port']}")
+    else:
+        lan = [l.split()[3].split("/")[0] for l in
+               run("ip", "-4", "-o", "addr", "show", "scope", "global").stdout.splitlines()]
+        print(f"VNC       {(lan or ['this machine'])[0]}:{c['port']}   (LAN; from outside use "
+              f"`vnc open --ip YOUR-IP`, then {host}:{c['public_port']})")
+    print(f"user      {c['user']}")
+    print(f"password  {pw}   (works once, for {minutes} min)")
+    if opened:
+        print(f"gate      open for {opened} for {minutes} min (new connections only)")
+    print(f"closes    after {c['idle_minutes']} min with nobody connected, or `vnc close`")
+
+
+def cmd_password(a):
+    c = cfg()
+    if not unit_active(UNIT):
+        sys.exit("vnc: no session is running; use `vnc open`")
+    print(f"password  {new_token(a.minutes or c['gate_minutes'])}   (works once)")
+
+
+def close_session(reason):
+    hypr_env()
+    if unit_active(UNIT):
+        run("wayvncctl", "-S", str(SOCK), "wayvnc-exit")
+        time.sleep(0.3)
+        run("systemctl", "--user", "stop", UNIT)
+    if output_info():
+        hypr_lua("_G.cinder_vnc.home_all()")
+        time.sleep(0.3)
+        run("hyprctl", "output", "remove", OUTPUT)
+    run(str(PRIVACY), "off", "vnc")
+    STATE_FILE.unlink(missing_ok=True)
+    with locked() as d:
+        d["tokens"] = []
+    gate("flush")
+    log(f"session closed ({reason})")
+    if unit_active(WATCH_UNIT) and os.environ.get("CINDER_VNC_WATCHER") != "1":
+        run("systemctl", "--user", "stop", WATCH_UNIT)
+
+
+def cmd_size(a):
+    size = valid_size(a.size)
+    if not size:
+        sys.exit("vnc: size is WIDTHxHEIGHT, landscape, e.g. 1600x900")
+    hypr_env()
+    if not output_info():
+        sys.exit("vnc: no session is running")
+    hypr_lua(f'_G.cinder_vnc.place("{size}")')
+    print(f"VNC screen is now {size}")
+
+
+def cmd_kick(a):
+    for cl in clients():
+        run("wayvncctl", "-S", str(SOCK), "client-disconnect", str(cl.get("id")))
+        log(f"kicked {cl.get('address', '?')}")
+    print("disconnected")
+
+
+def write_state(seen, since):
+    gates = []
+    r = gate("list")
+    for line in (r.stdout.splitlines() if r else []):
+        parts = line.split()
+        if len(parts) >= 2:
+            gates.append({"ip": parts[0], "minutes": int(parts[1]) if parts[1].isdigit() else 0})
+    o = output_info() or {}
+    state = {
+        "clients": [{"address": str(cl.get("address", "")), "user": cl.get("username", ""),
+                     "since": since.get(cid, 0)} for cid, cl in seen.items()],
+        "gate": gates,
+        "size": f"{o.get('width', 0)}x{o.get('height', 0)}",
+    }
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.replace(STATE_FILE)
+
+
+def cmd_close(a):
+    close_session("vnc close")
+    print("closed")
+
+
+def cmd_status(a):
+    c = cfg()
+    hypr_env()
+    print("session  ", "running" if unit_active(UNIT) else "off")
+    o = output_info()
+    if o:
+        print("output   ", f"{o['width']}x{o['height']}, workspace {o['activeWorkspace']['name']}")
+    for cl in clients():
+        print("client   ", cl.get("address", "?"), cl.get("username", ""))
+    r = gate("list")
+    if r is None:
+        print("gate      not installed (bin/vnc-install-gate)")
+    elif r.stdout.strip():
+        print("gate     ", r.stdout.strip().replace("\n", "\n          "))
+    print("privacy  ", run(str(PRIVACY), "status").stdout.strip())
+    with locked() as d:
+        live = [t for t in d["tokens"] if t["expires"] > time.time()]
+        if live:
+            print("passwords", f"{len(live)} unused")
+        if d["locked_until"] > time.time():
+            print("LOCKED   ", f"until {time.strftime('%H:%M', time.localtime(d['locked_until']))}")
+
+
+def cmd_totp(a):
+    path = STATE / "totp.secret"
+    if path.exists() and not a.new:
+        secret = totp_secret()
+    else:
+        secret = totp_secret(create=True)
+        with locked() as d:
+            d["totp_counter"] = 0
+    c = cfg()
+    label = urllib.parse.quote(f"Cinder VNC:{c['user']}")
+    issuer = urllib.parse.quote("Cinder VNC")
+    print(f"otpauth://totp/{label}?secret={secret}&issuer={issuer}"
+          f"&algorithm={TOTP_ALGO.upper()}&digits={TOTP_DIGITS}&period={TOTP_PERIOD}")
+    print("Add it in Vaultwarden (edit item > Authenticator key > paste the whole link).",
+          file=sys.stderr)
+
+
+def cmd_watch(a):
+    """Runs as the cinder-vnc-watch unit for the length of a session."""
+    os.environ["CINDER_VNC_WATCHER"] = "1"
+    c = cfg()
+    hypr_env()
+    seen = {}
+    since = {}
+    last = time.time()
+    refreshed = False
+    while True:
+        if not unit_active(UNIT):
+            close_session("wayvnc stopped")
+            return
+        now_clients = {str(cl.get("id")): cl for cl in clients()}
+        for cid, cl in now_clients.items():
+            if cid not in seen:
+                since[cid] = time.time()
+                who = f"{cl.get('username', '?')} from {cl.get('address', '?')}"
+                log(f"client connected: {who}")
+                notify("VNC client connected", who)
+        for cid, cl in seen.items():
+            if cid not in now_clients:
+                log(f"client left: {cl.get('address', '?')}")
+        seen = now_clients
+        write_state(seen, since)
+        if seen:
+            # keep the gate open for whoever is connected, so a reconnect still gets in
+            if time.time() - last > 60 or not refreshed:
+                for cl in seen.values():
+                    ip = str(cl.get("address", ""))
+                    if ip and needs_gate(ip):
+                        gate("add", ip, str(c["gate_minutes"]))
+                refreshed = True
+                last = time.time()
+            run(str(PRIVACY), "on", "vnc")
+        else:
+            run(str(PRIVACY), "off", "vnc")
+            if time.time() - last > c["idle_minutes"] * 60:
+                close_session("idle")
+                return
+        time.sleep(3)
+
+
+KNOCK_PAGE = """<!doctype html><meta name=viewport content="width=device-width">
+<title>knock</title><body style="font:16px sans-serif;margin:3em auto;max-width:22em">
+<p>{msg}</p><form method=post><input name=code inputmode=numeric autocomplete=off
+autofocus maxlength=8 size=10><input type=hidden name=size id=s> <button>open</button></form>
+<script>s.value=Math.round(screen.width*devicePixelRatio)+"x"+Math.round(screen.height*devicePixelRatio)</script>"""
+
+
+def cmd_knock(a):
+    """Tiny HTTP page (user unit cinder-vnc-knock): a TOTP code opens the gate for the
+    visitor's IP and starts a session. Nothing secret comes back, so plain HTTP is fine.
+    Wrong codes are limited per IP (lockout settings), plus an hourly cap over all IPs."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import threading
+    c = cfg()
+    lo = c["lockout"]
+    guard = threading.Lock()
+    fails = {}               # ip -> recent failure times
+    banned = {}              # ip -> banned until
+    everyone = []            # all recent failures: a cap against many IPs at once
+
+    def allowed(ip):
+        now = time.time()
+        with guard:
+            if banned.get(ip, 0) > now:
+                return False
+            return len([f for f in everyone if f > now - 3600]) < lo["knock_global_per_hour"]
+
+    def failed(ip):
+        now = time.time()
+        with guard:
+            win = now - lo["window_minutes"] * 60
+            fails[ip] = [f for f in fails.get(ip, []) if f > win] + [now]
+            everyone[:] = [f for f in everyone if f > now - 3600] + [now]
+            if len(fails[ip]) >= lo["failures"]:
+                banned[ip] = now + lo["lock_minutes"] * 60
+                fails.pop(ip)
+                log(f"knock: {ip} banned for {lo['lock_minutes']} min")
+            if len(everyone) == lo["knock_global_per_hour"]:
+                notify("VNC knock page busy", "too many wrong codes from many IPs, "
+                       "knocking paused for up to an hour", "critical")
+
+    class H(BaseHTTPRequestHandler):
+        def page(self, msg, status=200):
+            body = KNOCK_PAGE.format(msg=msg).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            ip = self.client_address[0].removeprefix("::ffff:")
+            self.page("At home, no code needed:" if is_trusted(ip, c) else "Code:")
+
+        def do_POST(self):
+            n = min(int(self.headers.get("Content-Length") or 0), 200)
+            form = urllib.parse.parse_qs(self.rfile.read(n).decode(errors="replace"))
+            code = (form.get("code") or [""])[0]
+            ip = self.client_address[0].removeprefix("::ffff:")
+            if is_trusted(ip, c):                   # at home: no code needed
+                try:
+                    open_session(c, ip, c["gate_minutes"], (form.get("size") or [""])[0])
+                except SystemExit as e:
+                    log(f"knock from {ip}: open failed: {e}")
+                    return self.page("Couldn't open, check `vnc status`.", 500)
+                log(f"knock from {ip}: trusted network, session started")
+                me = self.request.getsockname()[0].removeprefix("::ffff:")
+                return self.page(f"Running. VNC: {me}:{c['port']}, user {c['user']}, "
+                                 "any password.")
+            if not allowed(ip):
+                log(f"knock from {ip}: refused (banned or paused)")
+                return self.page("Nope. Try later.", 429)
+            ok, how = check_password(c["user"], code, c, count=False)
+            log(f"knock from {ip}: {'ok' if ok else 'refused'} ({how})")
+            if not ok:
+                failed(ip)
+                return self.page("Nope. Code:", 403)
+            try:
+                open_session(c, ip, c["gate_minutes"], (form.get("size") or [""])[0])
+            except SystemExit as e:
+                log(f"knock from {ip}: open failed: {e}")
+                return self.page("Couldn't open, check `vnc status` at home.", 500)
+            notify("VNC gate opened", f"knock from {ip}")
+            self.page(f"Open for {ip} for {c['gate_minutes']} min.<br>"
+                      f"VNC: {c['host']}:{c['public_port']}, user {c['user']}, "
+                      "password: your <b>next</b> TOTP code. Use TigerVNC full screen "
+                      "(F8): it fits exactly and passes the Super key.")
+
+        def log_message(self, *args):
+            pass
+
+    ThreadingHTTPServer(("0.0.0.0", c["knock_port"]), H).serve_forever()
+
+
+def cmd_pam_check(a):
+    """pam_exec expose_authtok: the password arrives on stdin, NUL-terminated."""
+    c = cfg()
+    pw = sys.stdin.buffer.read().split(b"\0")[0].decode(errors="replace").strip()
+    user = os.environ.get("PAM_USER", "")
+    if hmac.compare_digest(user.encode(), c["user"].encode()) and from_trusted(c):
+        log(f"login ok for {user!r}: trusted network ({', '.join(vnc_peers(c))})")
+        sys.exit(0)
+    ok, how = check_password(user, pw, c)
+    log(f"login {'ok' if ok else 'refused'} for {user!r}: {how}")
+    sys.exit(0 if ok else 1)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="vnc", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("open"); p.add_argument("--ip"); p.add_argument("--minutes", type=int)
+    p.add_argument("--size", help="WIDTHxHEIGHT of your client screen (new sessions)")
+    p.set_defaults(fn=cmd_open)
+    p = sub.add_parser("password"); p.add_argument("--minutes", type=int); p.set_defaults(fn=cmd_password)
+    sub.add_parser("close").set_defaults(fn=cmd_close)
+    sub.add_parser("kick").set_defaults(fn=cmd_kick)
+    p = sub.add_parser("size"); p.add_argument("size"); p.set_defaults(fn=cmd_size)
+    sub.add_parser("status").set_defaults(fn=cmd_status)
+    p = sub.add_parser("totp"); p.add_argument("--new", action="store_true"); p.set_defaults(fn=cmd_totp)
+    sub.add_parser("watch").set_defaults(fn=cmd_watch)
+    sub.add_parser("knock").set_defaults(fn=cmd_knock)
+    sub.add_parser("pam-check").set_defaults(fn=cmd_pam_check)
+    a = ap.parse_args()
+    if not getattr(a, "fn", None):
+        ap.print_help()
+        sys.exit(2)
+    if getattr(a, "ip", None):
+        ipaddress.ip_address(a.ip)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

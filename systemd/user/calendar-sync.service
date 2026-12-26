@@ -1,0 +1,7 @@
+[Unit]
+Description=Sync iCloud calendars
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/dotfiles/bin/calendar-sync

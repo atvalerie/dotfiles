@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync iCloud calendars every 10 minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

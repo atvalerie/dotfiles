@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Screen utilities (the launcher's "!" list runs these). Picking a colour or an
+# area goes through the Quickshell capture overlay (quickshell/capture).
+#   tools pick          pick a colour on screen: hex copied, swatch in a notification
+#   tools ocr           select an area: its text copied (tesseract)
+#   tools qr            select an area: the QR / barcode content copied (zbarimg)
+# The overlay calls back with:
+#   tools color HEX     copy a colour and show it
+#   tools ocr-file PNG  /  tools qr-file PNG
+set -uo pipefail
+cache=${XDG_RUNTIME_DIR:-/tmp}/cinder-tools
+mkdir -p "$cache"
+note() { notify-send -a "Tools" "$@"; }
+need() { command -v "$1" >/dev/null || { note "Missing $1" "Install it with: sudo pacman -S $2"; exit 1; }; }
+overlay() { qs ipc call capture start "$1" >/dev/null 2>&1 || note "Capture overlay not running" "Quickshell needs to be running"; }
+
+case ${1:-} in
+pick|ocr|qr)
+    [[ $1 == ocr ]] && need tesseract "tesseract tesseract-data-eng tesseract-data-pol"
+    overlay "$1" ;;
+color)
+    hex=${2,,}
+    printf %s "$hex" | wl-copy >/dev/null 2>&1
+    sw="$cache/swatch.png"
+    ffmpeg -loglevel quiet -y -f lavfi -i "color=c=0x${hex#\#}:s=96x96" -frames:v 1 "$sw" &&
+        note -i "$sw" "$hex" "Copied to the clipboard" || note "$hex" "Copied to the clipboard"
+    ;;
+ocr-file)
+    need tesseract "tesseract tesseract-data-eng tesseract-data-pol"
+    langs=$(tesseract --list-langs 2>/dev/null | tail -n +2 | grep -xE 'eng|pol|rus|jpn|kor' | paste -sd+)
+    text=$(tesseract "$2" stdout -l "${langs:-eng}" 2>/dev/null | sed -e 's/[[:space:]]*$//' | sed -e '/./,$!d')
+    [[ -n $text ]] || { note "No text found" "Nothing readable in that area"; exit 0; }
+    printf %s "$text" | wl-copy >/dev/null 2>&1
+    note "Text copied" "$(head -c 160 <<<"$text")"
+    ;;
+qr-file)
+    text=$(zbarimg -q --raw "$2" 2>/dev/null)
+    [[ -n $text ]] || { note "No code found" "No QR code or barcode in that area"; exit 0; }
+    printf %s "$text" | wl-copy >/dev/null 2>&1
+    note "Code copied" "$(head -c 160 <<<"$text")"
+    ;;
+*)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

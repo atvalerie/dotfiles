@@ -1,0 +1,13 @@
+# Reads the calendars vdirsyncer syncs from iCloud.
+[calendars]
+[[icloud]]
+path = ~/.local/share/calendars/icloud/*
+type = discover
+
+[locale]
+timeformat = %H:%M
+dateformat = %Y-%m-%d
+longdateformat = %Y-%m-%d
+datetimeformat = %Y-%m-%dT%H:%M
+longdatetimeformat = %Y-%m-%dT%H:%M
+firstweekday = 0

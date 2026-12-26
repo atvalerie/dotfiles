@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Build Sunbird's loader (libphoenix.so) from our own copy of the source and put it
+# where bin/discord-phoenix preloads it. Nothing is ever downloaded from Sunbird's
+# site: the cinder branch has the update paths patched out.
+#
+#   ~/src/sunbird         origin = your own mirror, upstream = GitHub (sunbird-tools/sunbird)
+#   main                  the upstream commit we last audited
+#   cinder                main plus our patches
+#
+# Updating: `git fetch upstream`, read `git log -p main..upstream/main`, then
+# fast-forward main, rebase cinder on it, push both to origin and run this again.
+set -euo pipefail
+SRC=${SUNBIRD_SRC:-$HOME/src/sunbird}
+D=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+OUT=$HOME/.local/share/cinder/sunbird
+# Sunbird's home sits in Phoenix's data folder, beside store/ (bin/discord-phoenix sets it)
+HOME_DIR=$HOME/.config/discord/phoenix/sunbird
+mkdir -p "$HOME_DIR/plugins"
+
+branch=$(git -C "$SRC" branch --show-current)
+[[ $branch == cinder ]] || { echo "sunbird-build: $SRC is on '$branch', not cinder" >&2; exit 1; }
+
+# cargo reads .cargo/config.toml from the working directory
+cd "$SRC"
+cargo build --release -p phoenix-loader
+# the Cinder plugin (discord/phoenix): copied in, since a linked folder can't
+# reach the workspace, then packed into Sunbird's plugins folder
+rm -rf "$SRC/plugins/cinder"
+cp -r "$D/discord/phoenix" "$SRC/plugins/cinder"
+target/release/plugin-pack plugins/cinder --out "$HOME_DIR/plugins/" >/dev/null 2>&1 ||
+    { cargo build --release -p plugin-pack && target/release/plugin-pack plugins/cinder --out "$HOME_DIR/plugins/" >/dev/null; }
+mkdir -p "$OUT"
+cp "$SRC/target/release/libphoenix.so" "$OUT/libphoenix.so.new"   # cp, not install(1): keeps it simple
+mv -f "$OUT/libphoenix.so.new" "$OUT/libphoenix.so"
+git -C "$SRC" rev-parse --short HEAD >"$OUT/commit"
+
+# Skip Sunbird's first-run screen and keep every outward-facing default off:
+# autostart, updates, and the build-expiry patch (Discord updates Phoenix itself).
+mkdir -p "$HOME_DIR"
+if [[ ! -e $HOME_DIR/launcher.conf ]]; then
+    cat >"$HOME_DIR/launcher.conf" <<EOF
+onboarded=true
+auto_start=false
+start_minimized=false
+auto_update=false
+patch_build_expiry=false
+developer_mode=false
+channel=stable
+EOF
+fi
+echo "Sunbird loader $(cat "$OUT/commit") installed to $OUT"

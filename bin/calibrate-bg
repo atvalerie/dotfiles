@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Line up the shader background across monitors.
+
+Shows a test pattern (grid, diagonals, circles) spanning all screens. Adjust
+the right monitor until the lines continue straight across the bezel gap:
+
+  ← →    gap between the screens (mm)
+  ↑ ↓    move the right screen up / down (mm)
+  [ ]    step size (0.5 / 1 / 5 mm)
+  r      reset to the values you started with
+  Enter  save and exit          q / Esc  exit without saving
+"""
+import json, os, subprocess, sys, termios, tty
+
+PATH = os.path.expanduser("~/dotfiles/quickshell/background/calibration.json")
+
+
+def ipc(*args):
+    subprocess.run(["qs", "ipc", "call", "background", *args],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def monitors():
+    out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True).stdout
+    return [m["name"] for m in sorted(json.loads(out), key=lambda m: m["x"])]
+
+
+def save(data):
+    with open(PATH, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+
+
+def key():
+    ch = sys.stdin.read(1)
+    if ch == "\x1b":
+        nxt = sys.stdin.read(2)
+        return {"[A": "up", "[B": "down", "[C": "right", "[D": "left"}.get(nxt, "esc")
+    return ch
+
+
+def main():
+    names = monitors()
+    if len(names) < 2:
+        sys.exit("only one monitor: nothing to calibrate")
+    target = names[1]
+    with open(PATH) as f:
+        original = json.load(f)
+    data = json.loads(json.dumps(original))
+    data.setdefault("offsetsMm", {}).setdefault(target, {"x": 0, "y": 0})
+    steps, si = [0.5, 1.0, 5.0], 1
+
+    ipc("calibrate", "true")
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    print(__doc__.strip(), "\n")
+    try:
+        tty.setcbreak(fd)
+        while True:
+            off = data["offsetsMm"][target]
+            sys.stdout.write(f"\r  gap {data['gapMm']:6.1f} mm   {target} up/down {off['y']:6.1f} mm"
+                             f"   step {steps[si]} mm      ")
+            sys.stdout.flush()
+            k = key()
+            if k == "left":    data["gapMm"] = round(data["gapMm"] - steps[si], 1)
+            elif k == "right": data["gapMm"] = round(data["gapMm"] + steps[si], 1)
+            elif k == "up":    off["y"] = round(off["y"] - steps[si], 1)
+            elif k == "down":  off["y"] = round(off["y"] + steps[si], 1)
+            elif k == "[":     si = max(0, si - 1); continue
+            elif k == "]":     si = min(len(steps) - 1, si + 1); continue
+            elif k == "r":     data = json.loads(json.dumps(original)); data["offsetsMm"].setdefault(target, {"x": 0, "y": 0})
+            elif k in ("\n", "\r"):
+                save(data); print("\n  saved."); break
+            elif k in ("q", "esc"):
+                save(original); print("\n  not saved."); break
+            else:
+                continue
+            save(data)   # live preview: Quickshell watches the file
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        ipc("calibrate", "false")
+
+
+if __name__ == "__main__":
+    main()

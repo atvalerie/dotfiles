@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for Discord updates (a new app-<version> folder needs Vencord again)
+
+[Path]
+PathChanged=%h/.config/discord
+
+[Install]
+WantedBy=default.target

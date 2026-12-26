@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New tab</title>
+<link rel="stylesheet" href="newtab.css">
+<script src="cinder.js"></script>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<main>
+  <div id="clock"><span id="time"></span><span id="date"></span></div>
+  <form id="search" class="glass" autocomplete="off">
+    <span class="glyph">&#xf0349;</span>
+    <input id="q" type="text" placeholder="Search or type a URL" spellcheck="false" autofocus>
+  </form>
+  <section id="weather" class="glass" hidden>
+    <div id="now"><span id="wglyph"></span>
+      <span id="wtemp"><b id="wdeg"></b><small id="wfeels"></small></span>
+      <span id="wtext"><b id="wwords"></b><small id="whl"></small></span></div>
+    <div id="hours"></div>
+  </section>
+  <nav id="sites"></nav>
+</main>
+<footer id="sun"></footer>
+<script src="sky.js"></script>
+<script src="newtab.js"></script>
+<script src="weather.js"></script>
+</body>
+</html>

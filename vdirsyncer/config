@@ -1,0 +1,24 @@
+# iCloud calendars <-> ~/.local/share/calendars/icloud (two-way). Apple ID and an
+# app-specific password are read from ~/.local/share/icloud (mode 600, written by
+# bin/icloud-setup, never in the repo).
+[general]
+status_path = "~/.local/share/vdirsyncer/status/"
+
+[pair icloud]
+a = "icloud_local"
+b = "icloud_remote"
+collections = ["from b"]
+metadata = ["displayname", "color"]
+conflict_resolution = "b wins"
+
+[storage icloud_local]
+type = "filesystem"
+path = "~/.local/share/calendars/icloud/"
+fileext = ".ics"
+
+[storage icloud_remote]
+type = "caldav"
+url = "https://caldav.icloud.com/"
+item_types = ["VEVENT"]
+username.fetch = ["command", "sh", "-c", "cat \"$HOME/.local/share/icloud/user\""]
+password.fetch = ["command", "sh", "-c", "cat \"$HOME/.local/share/icloud/password\""]

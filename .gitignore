@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+*.qsb
+.uuid
+helium/darkreader/
+
+# Personal: your own values, never published (see config/local.example.json)
+config/local.json
+config/light.json
+config/school.json
+bash/local.sh
+PLAN.md
+
+# Generated per machine by bin/apply-theme, with your home path or location inside
+qt6ct/qt6ct.conf
+fastfetch/config.jsonc
+helium/newtab/cinder.js
+helium/theme/Cached Theme.pak
+
+# Your own layouts (the shell makes defaults when these are missing)
+config/widgets.json
+config/sidepanel.json

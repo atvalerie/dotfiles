@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Cinder's Code - OSS: a copy of /usr/lib/code made of symlinks, in which only a few
+# files are real, patched copies. Nothing under /usr is touched and no root is needed;
+# ~/.local/bin/code-oss (written here) starts this copy instead of the system one, and
+# rebuilds it by itself when the code package has been updated.
+#   out/main.js            windows are created see-through (glass, Hyprland blurs behind)
+#                          and Code doesn't repaint them solid once they've loaded
+#   workbench.html         loads cinder/ (vscode/inject: the CSS and JS) before the app
+#   product.json           the checksum for the patched workbench.html, so Code doesn't
+#                          call the install corrupt
+# Usage: code-build [--force]
+set -euo pipefail
+src=/usr/lib/code
+dst=${XDG_DATA_HOME:-$HOME/.local/share}/cinder/code-oss
+dots=$HOME/dotfiles
+version=$(cat "$src/package.json" "$src/out/main.js" | sha256sum | cut -c1-16)
+
+if [[ ${1:-} != --force && -f $dst/.cinder-version && $(<"$dst/.cinder-version") == "$version" ]]; then
+    exit 0
+fi
+
+rm -rf "$dst.new"
+mkdir -p "$dst.new"
+cp -as "$src/." "$dst.new/"
+real() { rm "$dst.new/$1"; cp "$src/$1" "$dst.new/$1"; }
+
+# code.mjs sets the app path from its own location, so it has to live here for real
+real code.mjs
+real product.json
+
+real out/main.js
+python3 - "$dst.new/out/main.js" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = "c={backgroundColor:r.getBackgroundColor(),"
+if s.count(old) != 1:
+    sys.exit("code-build: window options not found in out/main.js, the patch needs updating")
+s = s.replace(old, 'c={transparent:!0,backgroundColor:"#00000000",')
+# once a window has loaded, Code paints it the theme's (solid) editor colour, which
+# would cover the glass again
+old = "updateBackgroundColor(e,t){for(let r of Ki())if(r.id===e){r.setBackgroundColor(t.colorInfo.background);break}}"
+if s.count(old) != 1:
+    sys.exit("code-build: updateBackgroundColor not found in out/main.js, the patch needs updating")
+s = s.replace(old, "updateBackgroundColor(e,t){}")
+open(p, "w").write(s)
+PY
+
+wb=out/vs/code/electron-browser/workbench
+real "$wb/workbench.html"
+python3 - "$dst.new/$wb/workbench.html" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = '<link rel="stylesheet" href="../../../workbench/workbench.desktop.main.css">'
+if s.count(old) != 1:
+    sys.exit("code-build: stylesheet link not found in workbench.html, the patch needs updating")
+s = s.replace(old, old + '\n\t\t<link rel="stylesheet" href="./cinder/scheme.css">'
+                       '\n\t\t<link rel="stylesheet" href="./cinder/workbench.css">')
+old = '<script src="./workbench.js" type="module"></script>'
+s = s.replace(old, '<script src="./cinder/cinder.js" type="module"></script>\n\t' + old)
+open(p, "w").write(s)
+PY
+# the injected files stay live: a window reload picks up edits and scheme switches
+ln -s "$dots/vscode/inject" "$dst.new/$wb/cinder"
+
+python3 - "$dst.new" "$wb/workbench.html" <<'PY'
+import sys, json, hashlib, base64
+root, rel = sys.argv[1], sys.argv[2]
+p = f"{root}/product.json"; prod = json.load(open(p))
+key = rel.removeprefix("out/")
+digest = hashlib.sha256(open(f"{root}/{rel}", "rb").read()).digest()
+prod["checksums"][key] = base64.b64encode(digest).decode().rstrip("=")
+json.dump(prod, open(p, "w"), indent="\t")
+PY
+
+echo "$version" > "$dst.new/.cinder-version"
+rm -rf "$dst" && mv "$dst.new" "$dst"
+
+# the launcher: the package's own, pointed at this copy, rebuilding it first if stale
+mkdir -p "$HOME/.local/bin"
+sed -e "s|/usr/lib/code/|$dst/|g" \
+    -e "s|^ELECTRON_RUN_AS_NODE=1 exec|\"$dots/bin/code-build\" \|\| echo \"code-build failed, starting the last build\" >\&2\nELECTRON_RUN_AS_NODE=1 exec|" \
+    /usr/bin/code-oss > "$HOME/.local/bin/code-oss"
+chmod +x "$HOME/.local/bin/code-oss"
+echo "built $dst"

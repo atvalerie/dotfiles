@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Register this computer as a Vulcan (Dzienniczek+) device, once.
+# Get the token, symbol and PIN from the gradebook web page: "Dostęp mobilny" ->
+# "Zarejestruj urządzenie". Keys are written to ~/.local/share/vulcan (mode 600),
+# never to the repo.
+set -euo pipefail
+DIR="$HOME/.local/share/vulcan"
+VENV="$DIR/venv"
+if [[ ! -x "$VENV/bin/python" ]]; then
+    python3 -m venv "$VENV"
+    "$VENV/bin/pip" install -q vulcan-api six
+fi
+umask 077
+# the code goes in as an argument, so stdin stays the terminal for the prompts
+read -r -d '' CODE <<'PY' || true
+import asyncio, getpass, logging, os, sys
+from vulcan import Account, Keystore, Vulcan
+from vulcan._api import Api
+from vulcan._utils import APP_OS, get_base_url, uuid
+
+d = sys.argv[1]
+# with debug logging on, keep only the server's status lines, not response bodies
+logging.getLogger("client").addFilter(lambda r: not r.getMessage().startswith(" <"))
+
+async def register(ks, token, symbol, pin):
+    """vulcan-api 2.4.2's Account.register, updated for newer UONET+ servers: the
+    endpoint moved to register/token, and the key is sent as what it is (an RSA
+    public key, not an X.509 certificate)."""
+    body = {
+        "OS": APP_OS,
+        "DeviceModel": ks.device_model,
+        "Certificate": ks.certificate,
+        "CertificateType": "RSA_PEM",
+        "CertificateThumbprint": ks.fingerprint,
+        "PIN": pin,
+        "SecurityToken": token.upper(),
+        "SelfIdentifier": uuid(ks.fingerprint),
+    }
+    url = "/".join([await get_base_url(token.upper()), symbol.lower(), "api/mobile/register/token"])
+    Vulcan.set_logging_level(logging.DEBUG)   # prints the server's status if it refuses
+    api = Api(ks)
+    try:
+        return Account.load(await api.post(url, body))
+    finally:
+        await api.close()
+        Vulcan.set_logging_level(logging.INFO)
+
+async def main():
+    token = getpass.getpass("Token (hidden): ").strip()
+    symbol = input("Symbol: ").strip()
+    pin = getpass.getpass("PIN (hidden): ").strip()
+    # a placeholder push token: skips registering with Google's push service
+    ks = await Keystore.create(firebase_token="none", device_model="Linux desktop")
+    acc = await register(ks, token, symbol, pin)
+    for name, obj in (("keystore.json", ks), ("account.json", acc)):
+        p = os.path.join(d, name)
+        with open(p, "w") as f:
+            f.write(obj.as_json)
+        os.chmod(p, 0o600)
+    # check the device works: the student list (counted, never printed)
+    api = Api(ks, acc)
+    try:
+        students = await api.get("api/mobile/register/hebe")
+        print(f"Registered. Students on this account: {len(students)}")
+    finally:
+        await api.close()
+
+asyncio.run(main())
+PY
+exec "$VENV/bin/python" -I -c "$CODE" "$DIR"

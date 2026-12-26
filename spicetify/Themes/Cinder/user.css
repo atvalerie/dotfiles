@@ -1,0 +1,55 @@
+/* Cinder for Spotify (Spicetify). Colours come from color.ini (bin/apply-theme writes
+   it from the scheme), through Spicetify's --spice-* variables; this file is the
+   shape: square, Fredoka, the orange accent where Spotify uses its green. */
+
+:root {
+  --cinder-font: "Fredoka", "Rubik", "Rounded Mplus 1c", sans-serif;
+  --encore-body-font-stack: var(--cinder-font) !important;
+  --encore-title-font-stack: var(--cinder-font) !important;
+  --encore-variable-font-stack: var(--cinder-font) !important;
+  --font-family: var(--cinder-font) !important;
+}
+body, button, input, textarea, select, .encore-text {
+  font-family: var(--cinder-font) !important;
+}
+/* Fredoka is heavier than Spotify's own font: one step lighter reads the same */
+.encore-text-title-large, .encore-text-title-medium, .encore-text-headline-large,
+.encore-text-headline-medium { font-weight: 600 !important; }
+
+/* square, like the rest of the desktop */
+*, *::before, *::after { border-radius: 0 !important; }
+
+/* the window: flat panels split by the scheme's line colour, no rounded gaps */
+.Root__top-container { gap: 1px !important; padding: 0 !important; background: var(--spice-highlight) !important; }
+.Root__nav-bar, .Root__main-view, .Root__right-sidebar, .Root__now-playing-bar,
+.Root__globalNav { background: var(--spice-main) !important; }
+.Root__nav-bar, .Root__right-sidebar { background: var(--spice-sidebar) !important; }
+.Root__now-playing-bar { background: var(--spice-player) !important; }
+
+/* Spotify's green becomes the accent: play buttons, progress, toggles, the "now
+   playing" equaliser and track title */
+:root {
+  --essential-bright-accent: var(--spice-button) !important;
+  --background-press-accent: var(--spice-button-active) !important;
+  --text-bright-accent: var(--spice-button) !important;
+  --decorative-base: var(--spice-text) !important;
+}
+.encore-bright-accent-set, [data-encore-id="buttonPrimary"] > span {
+  --background-base: var(--spice-button) !important;
+  --background-highlight: var(--spice-button-active) !important;
+  --background-press: var(--spice-button-active) !important;
+  color: var(--spice-main) !important;
+}
+.playback-bar [data-testid="progress-bar"]:hover, .volume-bar [data-testid="progress-bar"]:hover {
+  --fg-color: var(--spice-button) !important;
+}
+
+/* selection, scrollbars */
+::selection { background: var(--spice-highlight-elevated); color: var(--spice-text); }
+* { scrollbar-color: var(--spice-highlight) transparent; }
+
+/* clutter: the "install app" and "explore premium" buttons, "what's new" feed bell */
+a[href*="/download"], button[aria-label="Explore Premium"],
+[data-testid="upgrade-button"], button[data-testid="whats-new-feed-button"] {
+  display: none !important;
+}

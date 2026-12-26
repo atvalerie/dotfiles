@@ -1,0 +1,11 @@
+{
+  "location": {
+    "lat": 51.48,
+    "lon": 0.0
+  },
+  "vnc": {
+    "host": "your.public.address",
+    "user": "your-login",
+    "trusted": []
+  }
+}

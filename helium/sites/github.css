@@ -1,0 +1,164 @@
+/* GitHub: its dark theme's Primer variables pointed at the Cinder scheme (cinder.css).
+   :root plus a doubled attribute outranks every GitHub theme rule, whatever theme is picked. */
+html:root[data-color-mode][data-color-mode],
+html:root [data-color-mode][data-color-mode] {
+  color-scheme: dark;
+
+  /* surfaces, darkest to lightest */
+  --bgColor-inset: var(--cinder-bg);
+  --bgColor-black: var(--cinder-bg);
+  --bgColor-default: var(--cinder-bg);
+  --bgColor-muted: var(--cinder-surface);
+  --bgColor-disabled: var(--cinder-overlay);
+  --bgColor-emphasis: var(--cinder-textDim);
+  --bgColor-inverse: var(--cinder-text);
+  --bgColor-neutral-muted: color-mix(in srgb, var(--cinder-textMute) 22%, transparent);
+  --bgColor-neutral-emphasis: var(--cinder-textMute);
+  --overlay-bgColor: var(--cinder-surface);
+  --overlay-backdrop-bgColor: color-mix(in srgb, var(--cinder-bg) 60%, transparent);
+  --codeMirror-bgColor: var(--cinder-bg);
+
+  /* text */
+  --fgColor-default: var(--cinder-text);
+  --fgColor-muted: var(--cinder-textDim);
+  --fgColor-neutral: var(--cinder-textDim);
+  --fgColor-disabled: var(--cinder-textMute);
+  --fgColor-onEmphasis: var(--cinder-onAccent);
+  --fgColor-black: var(--cinder-bg);
+
+  /* lines */
+  --borderColor-default: var(--cinder-bar);
+  --borderColor-muted: var(--cinder-overlay);
+  --borderColor-emphasis: var(--cinder-barBorder);
+  --borderColor-translucent: color-mix(in srgb, var(--cinder-text) 12%, transparent);
+  --borderColor-disabled: color-mix(in srgb, var(--cinder-textMute) 15%, transparent);
+
+  /* accent: blue becomes the Cinder orange */
+  --fgColor-accent: var(--cinder-accent);
+  --bgColor-accent-emphasis: var(--cinder-accent);
+  --bgColor-accent-muted: color-mix(in srgb, var(--cinder-accent) 13%, transparent);
+  --borderColor-accent-emphasis: var(--cinder-accent);
+  --borderColor-accent-muted: color-mix(in srgb, var(--cinder-accent) 40%, transparent);
+  --selection-bgColor: color-mix(in srgb, var(--cinder-barBorder) 80%, transparent);
+  --underlineNav-borderColor-active: var(--cinder-accent);
+
+  /* states */
+  --fgColor-success: var(--cinder-success);
+  --bgColor-success-emphasis: var(--cinder-success);
+  --bgColor-success-muted: color-mix(in srgb, var(--cinder-success) 15%, transparent);
+  --borderColor-success-emphasis: var(--cinder-success);
+  --borderColor-success-muted: color-mix(in srgb, var(--cinder-success) 40%, transparent);
+  --fgColor-attention: var(--cinder-warn);
+  --bgColor-attention-emphasis: var(--cinder-warn);
+  --bgColor-attention-muted: color-mix(in srgb, var(--cinder-warn) 15%, transparent);
+  --borderColor-attention-emphasis: var(--cinder-warn);
+  --borderColor-attention-muted: color-mix(in srgb, var(--cinder-warn) 40%, transparent);
+  --fgColor-danger: var(--cinder-error);
+  --bgColor-danger-emphasis: var(--cinder-error);
+  --bgColor-danger-muted: color-mix(in srgb, var(--cinder-error) 13%, transparent);
+  --borderColor-danger-emphasis: var(--cinder-error);
+  --borderColor-danger-muted: color-mix(in srgb, var(--cinder-error) 40%, transparent);
+  --fgColor-done: var(--cinder-accent2);
+  --bgColor-done-emphasis: var(--cinder-accent2);
+  --bgColor-done-muted: color-mix(in srgb, var(--cinder-accent2) 15%, transparent);
+  --borderColor-done-emphasis: var(--cinder-accent2);
+  --borderColor-done-muted: color-mix(in srgb, var(--cinder-accent2) 40%, transparent);
+
+  /* controls */
+  --control-bgColor-rest: var(--cinder-surface);
+  --control-bgColor-hover: var(--cinder-overlay);
+  --control-bgColor-active: var(--cinder-bar);
+  --control-borderColor-selected: var(--cinder-text);
+  --control-transparent-bgColor-hover: color-mix(in srgb, var(--cinder-textMute) 22%, transparent);
+  --control-transparent-bgColor-active: color-mix(in srgb, var(--cinder-textMute) 30%, transparent);
+  --control-transparent-bgColor-selected: color-mix(in srgb, var(--cinder-textMute) 22%, transparent);
+  --control-checked-bgColor-rest: var(--cinder-accent);
+  --control-checked-bgColor-hover: var(--cinder-accent2);
+  --control-checked-bgColor-active: var(--cinder-accent2);
+  --control-checked-fgColor-rest: var(--cinder-onAccent);
+  --control-danger-fgColor-hover: var(--cinder-error);
+  --button-default-bgColor-rest: var(--cinder-surface);
+  --button-default-bgColor-hover: var(--cinder-overlay);
+  --button-default-bgColor-active: var(--cinder-bar);
+  --button-default-bgColor-selected: var(--cinder-bar);
+  --button-default-borderColor-rest: var(--cinder-bar);
+  --button-default-borderColor-hover: var(--cinder-barBorder);
+  --button-default-fgColor-rest: var(--cinder-text);
+  --counter-bgColor-muted: color-mix(in srgb, var(--cinder-textMute) 30%, transparent);
+  --counter-bgColor-emphasis: var(--cinder-textMute);
+  --counter-fgColor-rest: var(--cinder-text);
+  --control-fgColor-rest: var(--cinder-text);
+  --control-borderColor-rest: var(--cinder-bar);
+  --button-primary-bgColor-rest: var(--cinder-accent);
+  --button-primary-bgColor-hover: var(--cinder-accent2);
+  --button-primary-bgColor-active: var(--cinder-accent2);
+  --button-primary-bgColor-disabled: var(--cinder-accentDim);
+  --button-primary-borderColor-rest: transparent;
+  --button-primary-borderColor-disabled: var(--cinder-accentDim);
+  --button-primary-fgColor-rest: var(--cinder-onAccent);
+  --button-primary-iconColor-rest: var(--cinder-onAccent);
+  --button-primary-fgColor-disabled: var(--cinder-textMute);
+  --button-outline-bgColor-rest: var(--cinder-surface);
+  --button-outline-bgColor-active: var(--cinder-accentDim);
+  --button-outline-fgColor-rest: var(--cinder-accent);
+  --button-outline-fgColor-hover: var(--cinder-accent2);
+  --button-outline-fgColor-active: var(--cinder-accent2);
+  --reactionButton-selected-bgColor-rest: color-mix(in srgb, var(--cinder-accent) 18%, transparent);
+  --reactionButton-selected-bgColor-hover: color-mix(in srgb, var(--cinder-accent) 30%, transparent);
+  --reactionButton-selected-fgColor-hover: var(--cinder-accent2);
+
+  /* smaller parts that carry their own hard-coded greys and blues */
+  --avatarStack-fade-bgColor-default: var(--cinder-bar);
+  --avatarStack-fade-bgColor-muted: var(--cinder-overlay);
+  --buttonCounter-default-bgColor-rest: var(--cinder-overlay);
+  --buttonCounter-outline-bgColor-rest: color-mix(in srgb, var(--cinder-accent) 15%, transparent);
+  --buttonCounter-outline-bgColor-hover: color-mix(in srgb, var(--cinder-accent) 15%, transparent);
+  --buttonCounter-outline-fgColor-rest: var(--cinder-accent);
+  --buttonCounter-outline-fgColor-hover: var(--cinder-accent2);
+  --buttonCounter-primary-bgColor-rest: color-mix(in srgb, var(--cinder-bg) 20%, transparent);
+  --button-inactive-bgColor: var(--cinder-overlay);
+  --button-inactive-fgColor: var(--cinder-textDim);
+  --button-outline-fgColor-disabled: color-mix(in srgb, var(--cinder-accent) 50%, transparent);
+  --buttonKeybindingHint-default-bgColor-rest: var(--cinder-overlay);
+  --buttonKeybindingHint-inactive-bgColor: var(--cinder-overlay);
+  --controlKnob-bgColor-rest: var(--cinder-overlay);
+  --controlKnob-bgColor-checked: var(--cinder-text);
+  --controlTrack-bgColor-rest: var(--cinder-bg);
+  --controlTrack-bgColor-hover: var(--cinder-overlay);
+  --controlTrack-bgColor-active: var(--cinder-bar);
+  --control-checked-fgColor-disabled: var(--cinder-bg);
+  --fgColor-onInverse: var(--cinder-bg);
+  --menu-bgColor-active: var(--cinder-surface);
+  --selectMenu-bgColor-active: var(--cinder-accentDim);
+  --sideNav-bgColor-selected: var(--cinder-overlay);
+  --timelineBadge-bgColor: var(--cinder-overlay);
+  --skeletonLoader-bgColor: color-mix(in srgb, var(--cinder-textMute) 20%, transparent);
+  --avatar-bgColor: color-mix(in srgb, var(--cinder-text) 10%, transparent);
+
+  /* header */
+  --header-bgColor: var(--cinder-surface);
+  --header-borderColor-divider: var(--cinder-bar);
+  --header-fgColor-default: var(--cinder-textDim);
+  --header-fgColor-logo: var(--cinder-text);
+  --headerSearch-bgColor: var(--cinder-bg);
+  --headerSearch-borderColor: var(--cinder-bar);
+
+  --shadow-floating-small: 0 0 0 1px var(--cinder-bar), 0 6px 12px -3px #0006;
+  --shadow-floating-medium: 0 0 0 1px var(--cinder-bar), 0 8px 24px -4px #0008;
+  --shadow-floating-large: 0 0 0 1px var(--cinder-bar), 0 24px 48px 0 #0008;
+  --shadow-floating-xlarge: 0 0 0 1px var(--cinder-bar), 0 32px 64px 0 #0008;
+
+  /* no rounding, except the round things (avatars, pills) */
+  --borderRadius-small: 0;
+  --borderRadius-medium: 0;
+  --borderRadius-large: 0;
+
+  --fontStack-sansSerif: var(--cinder-font-ui);
+  --fontStack-sansSerifDisplay: var(--cinder-font-ui);
+  --fontStack-system: var(--cinder-font-ui);
+  --fontStack-monospace: var(--cinder-font-mono);
+}
+
+/* the signed-out header is its own component with a fixed black */
+html[data-color-mode] header.HeaderMktg,
+html[data-color-mode] .header-logged-out { background-color: var(--cinder-surface) !important; }

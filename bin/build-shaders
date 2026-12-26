@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Compile every Quickshell fragment shader (*.frag -> *.frag.qsb) for Qt's RHI.
+set -euo pipefail
+qsb=/usr/lib/qt6/bin/qsb
+find "$HOME/dotfiles/quickshell" -name '*.frag' | while read -r f; do
+    if [[ ! -e $f.qsb || $f -nt $f.qsb ]]; then
+        "$qsb" --qt6 -o "$f.qsb" "$f" && echo "built ${f#$HOME/dotfiles/}.qsb"
+    fi
+done

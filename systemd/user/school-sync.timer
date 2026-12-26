@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync school data from Vulcan every 10 minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

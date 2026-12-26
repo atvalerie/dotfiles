@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build Vencord (~/src/vencord) with the Cinder plugin from these dotfiles, and with
+# --inject patch it into Discord. Discord installs and updates itself under
+# ~/.config/discord/app-<version>; every update is a new folder without the patch,
+# so systemd/user/discord-reinject.path runs `discord-build --reinject`, which only
+# patches the newest folder if it isn't patched yet (no rebuild).
+set -euo pipefail
+VENCORD=${VENCORD:-$HOME/src/vencord}
+DOTS=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+
+newest() { ls -d "$HOME"/.config/discord/app-* 2>/dev/null | sort -V | tail -1; }
+inject() {
+    local app=$1
+    cd "$VENCORD"
+    [[ -x dist/Installer/VencordInstallerCli-linux ]] || pnpm inject -- -help >/dev/null   # fetches the installer
+    # call the installer directly (`pnpm inject` mangles extra arguments); these env vars
+    # point Discord at this checkout's build, as `pnpm inject` would
+    VENCORD_USER_DATA_DIR="$VENCORD" VENCORD_DEV_INSTALL=1 \
+        dist/Installer/VencordInstallerCli-linux -install -location "$app"
+}
+
+if [[ ${1:-} == --reinject ]]; then
+    app=$(newest)
+    [[ -n $app && ! -e $app/resources/_app.asar && -f $VENCORD/dist/patcher.js ]] || exit 0
+    echo "patching new Discord version $app"
+    inject "$app"
+    exit
+fi
+
+# a linked folder can't use Vencord's import paths, so copy the plugin in
+rm -rf "$VENCORD/src/userplugins/cinder"
+mkdir -p "$VENCORD/src/userplugins"
+cp -r "$DOTS/discord/cinder" "$VENCORD/src/userplugins/cinder"
+
+cd "$VENCORD"
+pnpm build
+
+if [[ ${1:-} == --inject ]]; then
+    app=$(newest)
+    [[ -n $app ]] || { echo "no Discord install under ~/.config/discord" >&2; exit 1; }
+    inject "$app"
+fi

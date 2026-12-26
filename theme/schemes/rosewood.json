@@ -1,0 +1,92 @@
+{
+  "name": "Rosewood",
+  "description": "Built on #7a3c3e: rosewood neutrals, rose accent.",
+  "dark": true,
+  "colors": {
+    "bg": "#170f0f",
+    "surface": "#251717",
+    "overlay": "#341f20",
+    "bar": "#45292a",
+    "barBorder": "#7e4747",
+    "titleActive": "#553334",
+    "titleInactive": "#341f20",
+    "titleBar": "#331d1e",
+    "titleText": "#efe0de",
+    "titleTextDim": "#806060",
+    "border": "#7a3c3e",
+    "borderActive": "#e8707c",
+    "text": "#efe0de",
+    "textDim": "#b59795",
+    "textMute": "#745959",
+    "accent": "#e8707c",
+    "accentDim": "#522b2d",
+    "accent2": "#f6b6b9",
+    "onAccent": "#170f0f",
+    "success": "#a9c47a",
+    "warn": "#f2c45a",
+    "error": "#f2664a",
+    "info": "#8fbcc9"
+  },
+  "glass": {
+    "bar": 0.86,
+    "window": 0.8,
+    "popup": 0.72,
+    "title": 0.92
+  },
+  "sky": {
+    "top": "#7a3c3e",
+    "bottom": "#11090a",
+    "glow1": "#da5b54",
+    "glow2": "#7c2a31"
+  },
+  "skyKeys": [
+    {
+      "elev": -18,
+      "name": "night",
+      "c0": "#0a0706",
+      "c1": "#140b0b",
+      "c2": "#271315",
+      "c3": "#481a1c"
+    },
+    {
+      "elev": -10,
+      "name": "pre-dawn",
+      "c0": "#0e0a0d",
+      "c1": "#1d141c",
+      "c2": "#3a2532",
+      "c3": "#663d4a"
+    },
+    {
+      "elev": -4,
+      "name": "twilight",
+      "c0": "#130e11",
+      "c1": "#2c1c23",
+      "c2": "#632f39",
+      "c3": "#a44650"
+    },
+    {
+      "elev": 0,
+      "name": "sunset",
+      "c0": "#160a0c",
+      "c1": "#3a1619",
+      "c2": "#a82c35",
+      "c3": "#de5750"
+    },
+    {
+      "elev": 6,
+      "name": "golden",
+      "c0": "#1a0d0d",
+      "c1": "#451e1f",
+      "c2": "#bf403c",
+      "c3": "#f0887a"
+    },
+    {
+      "elev": 20,
+      "name": "day",
+      "c0": "#201111",
+      "c1": "#492526",
+      "c2": "#863f3f",
+      "c3": "#ce8076"
+    }
+  ]
+}
